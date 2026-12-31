@@ -1,10 +1,12 @@
-# Configure D1Works
+# Sharding across D1 databases
 
-Use this guide to connect an app to the private D1Works gateway. The D1Works commands run on your computer. Wrangler can also change resources in your Cloudflare account.
+The D1Works gateway routes queries to D1 databases by tenant ID. Your app connects to the gateway through a private Worker binding. The D1Works commands run on your computer. Wrangler can also change resources in your Cloudflare account.
 
 ## Try the documents example
 
-Atlas and Birch each have a document with ID `42`. You can test the [workspace filter](../README.md#how-the-workspace-filter-works) on your computer without a Cloudflare account.
+This example uses three customers and two local D1 databases. Atlas and Birch share the first database. Cedar uses the second. Each customer has a document with ID `42`.
+
+Run the same query for all three customers to test [routing and filtering](../README.md#sharding-across-d1-databases). You do not need a Cloudflare account.
 
 ### 1. Create a test project
 
@@ -15,25 +17,33 @@ pnpm add -D wrangler@4.166.0
 pnpm exec d1works init
 ```
 
-The `init` command creates `d1works.json` and `migrations/tenant/0001_documents.sql`. Replace the contents of `d1works.json` with this configuration. The example uses a dummy database ID.
+The `init` command creates `d1works.json` and `migrations/tenant/0001_documents.sql`. Replace the contents of `d1works.json` with this configuration. The example uses two dummy database IDs.
 
 ```json
 {
   "name": "documents-gateway",
   "migrations": "migrations/tenant",
-  "shards": { "SHARD_001": "00000000-0000-4000-8000-000000000001" },
-  "tenants": { "atlas": "SHARD_001", "birch": "SHARD_001" }
+  "shards": {
+    "SHARD_001": "00000000-0000-4000-8000-000000000001",
+    "SHARD_002": "00000000-0000-4000-8000-000000000002"
+  },
+  "tenants": {
+    "atlas": "SHARD_001",
+    "birch": "SHARD_001",
+    "cedar": "SHARD_002"
+  }
 }
 ```
 
-### 2. Prepare the gateway and local database
+### 2. Prepare the gateway and both databases
 
-Check the keys in the SQL migration. Generate the private Worker configuration. Apply the migration to local D1. Use `--persist-to .wrangler/state` so the migration and the app use the same local database.
+Check the keys in the SQL migration. Generate the private Worker configuration. Apply the same migration to both databases. Use `--persist-to .wrangler/state` so the migrations and the app use the same local data.
 
 ```sh
 pnpm exec d1works check
 pnpm exec d1works generate
 pnpm exec wrangler d1 migrations apply SHARD_001 --local --config .d1works/wrangler.json --persist-to .wrangler/state
+pnpm exec wrangler d1 migrations apply SHARD_002 --local --config .d1works/wrangler.json --persist-to .wrangler/state
 ```
 
 ### 3. Connect the test app
@@ -49,7 +59,7 @@ Create `wrangler.json` in the project directory. The service binding gives the a
 }
 ```
 
-Create `index.js` in the same directory. **Use this app only for local tests.** It reads both workspaces without checking user permissions.
+Create `index.js` in the same directory. **Use this app only for local tests.** It reads all three tenants without checking user permissions.
 
 ```js
 import { d1works } from 'd1works'
@@ -57,7 +67,8 @@ import { d1works } from 'd1works'
 export default {
   async fetch(request, env) {
     const titles = {}
-    for (const [tenant, title] of Object.entries({ atlas: 'Budget', birch: 'Roadmap' })) {
+    const documents = { atlas: 'Budget', birch: 'Roadmap', cedar: 'Forecast' }
+    for (const [tenant, title] of Object.entries(documents)) {
       const db = d1works(env.GATEWAY, { tenant })
       await db.prepare('INSERT INTO documents (id, title) VALUES (?, ?) ON CONFLICT (id) DO NOTHING')
         .bind(42, title).run()
@@ -77,22 +88,59 @@ Start both Workers locally. Open the local URL that Wrangler prints.
 pnpm exec wrangler dev --local --config wrangler.json --config .d1works/wrangler.json
 ```
 
-The app inserts each document once. The same query returns a different title for each workspace.
+The app inserts each document once. The same query returns a different title for each tenant.
 
 ```json
-{"atlas":"Budget","birch":"Roadmap"}
+{"atlas":"Budget","birch":"Roadmap","cedar":"Forecast"}
 ```
 
 Press Ctrl+C to stop both Workers.
+
+## How the gateway routes a query
+
+The [client](../src/index.ts) sends the tenant ID, SQL and bound values to the [gateway](../rust/src/routing.rs). The gateway looks up the database in the tenant map. It limits the query to that tenant’s rows.
+
+For Atlas, the query in the example has the same effect as this SQL on `SHARD_001`.
+
+```sql
+SELECT title FROM documents WHERE tenant_id = 'atlas' AND id = 42
+```
+
+For Cedar, the gateway sends the query to `SHARD_002` and filters on `cedar`. The gateway supplies `tenant_id` for inserts and limits updates and deletes to the selected tenant. It rejects [unsupported SQL](../compatibility/README.md#sql-and-isolation) before it reaches D1.
+
+**Keep the gateway private.** Any Worker with access to the gateway can select any configured tenant. Verify the user’s access before you open a client. Pass user input as bound values. Never forward SQL from a user.
+
+### Query the same table with Drizzle
+
+Pass the D1Works client to the standard Drizzle driver. Omit `tenant_id` from the table definition for queries. Use the [SQL migration](schema.sql) to create the actual table.
+
+```ts
+import { eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/d1'
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { d1works } from 'd1works'
+
+const documents = sqliteTable('documents', {
+  id: integer().primaryKey(),
+  title: text().notNull(),
+  ownerId: integer('owner_id'),
+})
+const db = drizzle(d1works(env.GATEWAY, { tenant: tenantId }))
+const row = await db.select({ title: documents.title }).from(documents)
+  .where(eq(documents.id, 42)).get()
+const title = row?.title
+```
+
+The database uses `PRIMARY KEY (tenant_id, id)`. This lets Atlas and Birch both use ID `42`. Your app must supply the IDs. The composite key cannot generate a separate sequence of numbers for each tenant.
 
 ## From application migrations to a gateway
 
 In your own Worker project, [install D1Works](../README.md#install). Install Wrangler with `pnpm add -D wrangler@4.166.0`. Choose one starting point.
 
 - For a new project, run `pnpm exec d1works init` to start with the documents migration.
-- If you already have [SQL migrations with workspace keys](#keys-and-visibility), run `pnpm exec d1works init --migrations ./drizzle`. Replace `./drizzle` with your migration directory.
+- If you already have [SQL migrations with tenant keys](#keys-and-visibility), run `pnpm exec d1works init --migrations ./drizzle`. Replace `./drizzle` with your migration directory.
 
-Edit `d1works.json`. Set the Worker name, database IDs and workspace IDs. Then check the migrations and prepare the gateway.
+Edit `d1works.json`. Set the Worker name, database IDs and tenant IDs. Then check the migrations and prepare the gateway.
 
 ```sh
 pnpm exec d1works check
@@ -114,14 +162,14 @@ pnpm exec wrangler deploy --dry-run --config .d1works/wrangler.json
     "SHARD_002": "DEDICATED_D1_UUID"
   },
   "tenants": {
-    "workspace-a": "SHARD_001",
-    "workspace-b": "SHARD_001",
-    "workspace-c": "SHARD_002"
+    "atlas": "SHARD_001",
+    "birch": "SHARD_001",
+    "cedar": "SHARD_002"
   }
 }
 ```
 
-In this example, `workspace-a` and `workspace-b` share `SHARD_001`. Only `workspace-c` uses `SHARD_002`. To keep its database separate, reserve `SHARD_002` for that workspace. Use the same tables and keys on both shards.
+In this example, `atlas` and `birch` share `SHARD_001`. Only `cedar` uses `SHARD_002`. To keep its database separate, reserve `SHARD_002` for that tenant. Use the same tables and keys on both shards.
 
 Start each database binding name with `SHARD_` followed by digits. Use 1–128 ASCII letters, digits, underscores or hyphens for tenant IDs.
 
@@ -163,11 +211,22 @@ Add the service binding to your app’s Wrangler configuration. Use the gateway 
 }
 ```
 
-Keep the gateway private. In your app, verify the user’s access to the workspace before you [create the D1Works client](../README.md#how-the-workspace-filter-works). Deploy your app with the same D1Works version as the gateway.
+Keep the gateway private. In your app, verify the user’s access to the tenant before you [create the D1Works client](../README.md#sharding-across-d1-databases). Deploy your app with the same D1Works version as the gateway.
 
 ### Moving or adding tenants
 
-For a new workspace, add a mapping to a ready pool, regenerate and deploy. No new tables or row copies are needed. For a new shard, apply the complete migration set before adding tenants. To move a workspace, withdraw its route, deploy and drain all in-flight operations. Copy only its rows, verify every table and foreign key, then publish the new route. Keep the old copy for recovery and discard session bookmarks from the old shard. Avoid routing to both copies at once.
+To add a tenant to an existing shard, update the tenant map. Run `d1works generate` and deploy the gateway again. The new tenant uses the existing tables. For a new shard, apply all migrations before adding tenants.
+
+To move a tenant to another shard, follow these steps.
+
+1. Remove the tenant’s route and deploy the gateway.
+2. Wait for all active operations to finish.
+3. Copy only that tenant’s rows to the destination.
+4. Verify each table and its foreign keys.
+5. Discard session bookmarks from the old shard.
+6. Publish the new route. Keep the old copy for recovery.
+
+Never route requests to both copies at once.
 
 ### Global and registry services
 

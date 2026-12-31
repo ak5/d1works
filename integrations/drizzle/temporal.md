@@ -1,29 +1,50 @@
-# System-time history with Drizzle
+# Row history and bitemporal queries
 
-Declare the logical live table for application queries. Use one immutable primary key and explicit physical names if the database uses a different casing convention.
+## Set up row history
+
+The example stores the current prompt in `prompts`. D1Works generates SQL to store each change in `prompts__history`.
+
+If you need a sample table, create it in a D1 migration.
+
+```sql
+CREATE TABLE prompts (
+  id TEXT PRIMARY KEY NOT NULL,
+  content TEXT NOT NULL
+);
+```
+
+Declare the table in `schema.ts`. Use one primary key that never changes. Specify the database column names if they differ from the TypeScript names.
 
 ```ts
-import { drizzle } from 'drizzle-orm/d1'
-import { eq } from 'drizzle-orm'
 import { text } from 'drizzle-orm/sqlite-core'
-import { asOf, history, temporalDDL, temporalTable } from 'd1works/drizzle'
+import { temporalTable } from 'd1works/drizzle'
 
-const prompts = temporalTable('prompts', {
+export const prompts = temporalTable('prompts', {
   id: text().primaryKey(),
   content: text().notNull(),
 })
 ```
 
-After creating the live table, run one migration against the physical D1 binding. Each string is a complete statement, including any semicolons inside a trigger. The migration takes an initial snapshot of existing rows. It cannot infer when those rows were originally created.
+Run the following migration once on the D1 binding. Each string is a complete statement, including any semicolons inside a trigger. The migration takes an initial snapshot of existing rows. It cannot infer when you created them.
 
 ```ts
-await binding.batch(temporalDDL(prompts).map(statement => binding.prepare(statement)))
+import { temporalDDL } from 'd1works/drizzle'
+import { prompts } from './schema'
+
+await env.DB.batch(temporalDDL(prompts).map(statement => env.DB.prepare(statement)))
 ```
+
+## Read an earlier version
 
 Use ordinary inserts, updates and deletes. Each changed row records a full copy in `prompts__history`. Deletion records the last contents. Restore a prior version by writing its values back to the live table.
 
 ```ts
-const db = drizzle(binding)
+import { drizzle } from 'drizzle-orm/d1'
+import { eq } from 'drizzle-orm'
+import { asOf, history } from 'd1works/drizzle'
+import { prompts } from './schema'
+
+const db = drizzle(env.DB)
 const versions = history(prompts)
 const changes = await db.select().from(versions)
   .where(eq(versions.id, 'summarize')).orderBy(versions._revision)
