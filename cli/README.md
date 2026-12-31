@@ -14,7 +14,7 @@ The local demo uses two databases on your computer. You do not need a Cloudflare
 
 Copy the [shipping example](../examples/shipping) into an empty directory outside the repository. Keep `orders.ts` and the `migrations` directory together. The [migration](../examples/shipping/migrations/0001_orders.sql) creates the orders table and an index for the shipping queue.
 
-In that directory, install the [prebuilt D1Works gateway](../README.md#github-prerelease) and Wrangler. Tell D1Works where to find the migration.
+In that directory, install [D1Works](../README.md#install) and Wrangler. The GitHub archive includes the prebuilt gateway. Tell D1Works where to find the migration.
 
 ```sh
 pnpm add -D wrangler@4.166.0
@@ -140,7 +140,7 @@ WHERE tenant_id = 'atlas' AND order_no = 1042 AND status = 'paid'
 RETURNING order_no, claimed_by
 ```
 
-The tenant filter keeps Birch’s orders separate. D1 checks the order status and updates it in one statement. The gateway routes Cedar to `SHARD_002`. It rejects [unsupported SQL](../compatibility/README.md#sql-and-isolation) before it reaches D1.
+The tenant filter keeps Birch’s orders separate. D1 checks the order status and updates it in one statement. The gateway routes Cedar to `SHARD_002`. It rejects [unsupported SQL](../compatibility/README.md#gateway-sql-and-isolation) before it reaches D1.
 
 **Keep the gateway private.** Any Worker with access to the gateway can select any configured tenant. Verify the employee’s access to the store before you open a client. Get the employee ID from the authenticated session. Pass user input as bound values. Never forward SQL from a user.
 

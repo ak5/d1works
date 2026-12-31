@@ -6,7 +6,7 @@ Your Worker sends the resulting SQL to `env.DB`. You can use the standard Drizzl
 
 On a shared database, a summary combines all rows with the same series key. Use a distinct key for each tenant’s series and authorize reads in your app. [Choosing a shard](../README.md#sharding-across-d1-databases) does not filter rows.
 
-Start with the [source build](../README.md#install). The examples use [the model call schema](../examples/token-usage/schema.sql) as `migrations/0001_calls.sql`. Use one of the following setups.
+Start with the [GitHub archive](../README.md#install). The examples use [the model call schema](../examples/token-usage/schema.sql) as `migrations/0001_calls.sql`. Use one of the following setups.
 
 ## Drizzle
 

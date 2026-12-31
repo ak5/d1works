@@ -26,19 +26,13 @@ Import one feature at a time. The optional [SQL compiler](cli/direct.md) turns d
 
 ## Install
 
-The examples below use the **source build**. To try it, use Node.js 22.18 or later and pnpm 10. From the repository root, run these commands.
+Install the [GitHub prerelease](https://github.com/ak5/d1works/releases/tag/v0.1.0-alpha.2) in your Worker project. The CLI requires Node.js 22.18 or later.
 
 ```sh
-nice -n 10 pnpm install --frozen-lockfile
-nice -n 10 pnpm build:ts
-nice -n 10 pnpm pack --pack-destination tmp
+pnpm add https://github.com/ak5/d1works/releases/download/v0.1.0-alpha.2/d1works-0.1.0-alpha.2.tgz
 ```
 
-In your Worker project, install the local archive. Adjust the path to your checkout.
-
-```sh
-nice -n 10 pnpm add ../d1works/tmp/d1works-0.1.0-alpha.1.tgz
-```
+For plain SQL, use the [compiler](cli/direct.md#plain-sql) and `env.DB.prepare()`. For Drizzle, run `pnpm add drizzle-orm@0.45.4` and keep using `drizzle(env.DB)`.
 
 | Import | Exports | Requires Drizzle |
 | --- | --- | --- |
@@ -48,15 +42,7 @@ nice -n 10 pnpm add ../d1works/tmp/d1works-0.1.0-alpha.1.tgz
 | `d1works/sharding` | `sharding` | No |
 | `d1works/snapshots` | [`snapshots` for KV](integrations/drizzle/timeseries.md#publish-a-disposable-snapshot) | No |
 
-For the first three imports, run `pnpm add drizzle-orm@0.45.4`. For plain SQL, use the [compiler](cli/direct.md#plain-sql) and `env.DB.prepare()`. The compiler runs in Node.js. The [bundle tests](compatibility/core-modules.test.mjs) check that each Worker import excludes the compiler and unrelated features.
-
-### GitHub prerelease
-
-The [prebuilt alpha.1 archive](https://github.com/ak5/d1works/releases/tag/v0.1.0-alpha.1) includes the [private gateway](cli/README.md) and the combined `d1works/drizzle` import. The individual imports and SQL compiler are available in the source build only.
-
-```sh
-pnpm add https://github.com/ak5/d1works/releases/download/v0.1.0-alpha.1/d1works-0.1.0-alpha.1.tgz
-```
+The archive includes the compiler and an optional [prebuilt gateway](cli/README.md). Neither runs in your application Worker. The [bundle tests](compatibility/core-modules.test.mjs) check that each import includes only the feature you select and its dependencies.
 
 ## Materialized views
 
@@ -202,7 +188,7 @@ In a [local D1 test](results/extensions.json), the hourly view reduced the numbe
 
 History also adds writes. In the same test, editing one row required three writes with history and one without it.
 
-Direct shard selection runs inside your Worker. The optional gateway adds one service call per query or batch. In [three Cloudflare deployments](compatibility/performance.md), the gateway added 1.65 to 13.19 ms to the median time for a single-row Drizzle query. The comparison used the same database and a tenant filter in the app.
+Direct shard selection runs inside your Worker. The optional gateway adds one service call per query or batch. The [Cloudflare measurements](compatibility/performance.md) compare both paths on the same database with the same tenant filter.
 
 [Benchmark method](compatibility/benchmarks.md) · [Free and Paid plans](compatibility/platform.md) · [Worker experiments](compatibility/transport.md)
 
