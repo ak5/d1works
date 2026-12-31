@@ -10,9 +10,9 @@ The [package test](package.mjs) installs the alpha.3 development archives in ten
 
 | Installed packages | Archive bytes | Client bytes without Drizzle | Client bytes with Drizzle |
 | --- | ---: | ---: | ---: |
-| D1Works | 23,302 | 530 | 18,059 |
-| D1Works Gateway | 256,596 | 1,319 | 18,485 |
-| Both | 279,898 | 1,723 | 21,445 |
+| D1Works | 23,499 | 530 | 18,059 |
+| D1Works Gateway | 259,259 | 1,406 | 18,572 |
+| Both | 282,758 | 1,810 | 21,527 |
 
 Archive sizes exclude dependencies. Client sizes are minified and gzipped. The plain clients export the shard selector, the Gateway client or both. The Drizzle clients also export the driver and SQL helper. D1Works adds `timeBucket`. The combined Drizzle example also includes the [prompt history queries](../examples/prompts/README.md).
 
@@ -40,7 +40,7 @@ The Drizzle helpers are also available from `d1works/drizzle`. The SQL compiler,
 | --- | --- |
 | Workers | Compiled Rust/Wasm gateway, compatibility date 2026-10-23. Private Cloudflare service binding. No Rust tools needed for consumers. |
 | [Read-only reports](../gateway/README.md#read-only-reports-on-one-database) | Give one private Worker a single D1 database and a list of readable tables. Every caller receives the same access. |
-| [Service roles](../gateway/README.md#service-roles) | One private Gateway and one D1 database. Each service binding selects a role with read access by table and update access by column. Use separate deployments for roles, read-only access and tenant routing. [Hosted measurements](service-permissions.md). |
+| [Service roles](../gateway/README.md#service-roles) | One private Gateway and one D1 database. Each service binding selects a role. Limit reads by table or account. Allow updates by column on unscoped roles. Use separate deployments for roles, read-only access and tenant routing. [Hosted measurements](service-permissions.md). |
 | D1 | `prepare`, positional `bind`, `all`, `run`, `first`, `raw`, `batch` and `withSession`. Binary values and duplicate positional column names supported. Global-only `exec`. No `dump`. |
 | Drizzle | Optional peer `drizzle-orm@0.45.4`, official `drizzle-orm/d1` driver. Queries, relationships, prepared statements, returning rows, batches and conflict updates within the SQL subset. |
 | Shards | Static map to shared or dedicated D1 databases. Same tenant-aware schema on every shard. One tenant per binding instance. App supplies IDs and enforces membership. |
@@ -53,14 +53,15 @@ The Drizzle helpers are also available from `d1works/drizzle`. The SQL compiler,
 
 ### One database
 
-Set `database` and choose either `permissions.read` or `roles` in `d1works.json`. Use ordinary application tables with lowercase names. The CLI rejects SQL views, virtual tables, migration ledgers and tables with a `tenant_id` column. A read grant exposes all rows and columns. Each `SELECT` can reference only granted tables. Checks include joins, subqueries, compound queries and common table expressions.
+Set `database` and choose either `permissions.read` or `roles` in `d1works.json`. Use ordinary application tables with lowercase names. The CLI rejects SQL views, virtual tables, migration ledgers and tables with a `tenant_id` column. A read grant exposes all columns and, by default, all rows. Each `SELECT` can reference only granted tables. Checks include joins, subqueries, compound queries and common table expressions.
 
 - `permissions.read` allows only supported `SELECT` statements. All callers have the same permissions.
 - `roles` requires the `Access` entrypoint and a role in the caller’s service binding. Give each role a nonempty `read` list. Optionally add `update` with a list of columns per readable table. Use 1–64 lowercase ASCII letters, digits, hyphens or underscores for the role name. Start with a letter. The serialized role map must fit in 5,000 bytes.
-- A role can use `UPDATE table SET column = expression, … WHERE condition` with optional `RETURNING`. Each assignment must name one granted column. The condition can match every row. Updates cannot use subqueries, `WITH`, `FROM`, conflict clauses, `ORDER BY` or `LIMIT`. Insert, delete, schema changes and `exec` are disabled.
+- For [account-scoped reads](../gateway/README.md#limit-reads-to-one-account), set `scopeColumn` on a role without `update`. Use the same lowercase column name on each table. It must be an ordinary `TEXT NOT NULL` column with `BINARY` collation and a non-partial index that starts with this column using the same collation. The app verifies access and passes `{ scopeId: account.id }` to `d1works`. Case matters.
+- A role with an update grant can use `UPDATE table SET column = expression, … WHERE condition` with optional `RETURNING`. Each assignment must name one granted column. The condition can match every row. Updates cannot use subqueries, `WITH`, `FROM`, conflict clauses, `ORDER BY` or `LIMIT`. Insert, delete, schema changes and `exec` are disabled.
 - The CLI rejects updates to primary keys, hidden or generated columns, managed history and rollup tables, and tables with triggers or `ON CONFLICT REPLACE`. It also rejects targets of foreign keys with `ON UPDATE CASCADE`, `SET NULL` or `SET DEFAULT`. Verify your deployed schema separately.
 
-The Gateway checks every statement before it sends a batch to D1. A forbidden statement rejects the entire batch with `PERMISSION_DENIED`. The Gateway passes accepted SQL to D1 without adding row filters. Both modes support up to 100 parameters per statement.
+The Gateway checks every statement before it sends a batch to D1. A forbidden statement rejects the entire batch with `PERMISSION_DENIED`. A scoped role uses one bound parameter to filter all source tables in each statement. Allow 99 application parameters and 100,000 bytes after rewriting. Unscoped statements allow 100 parameters.
 
 ### Tenant routing
 
@@ -70,9 +71,9 @@ Allow at most 99 application parameters in a scoped statement and 100,000 bytes 
 
 ### Clients and sessions
 
-Each batch belongs to one client or one session. Start with `withSession('first-primary')` when the first read must use the primary. Resume a bookmark only on its originating database, tenant and shard. Discard bookmarks after a move. A batch is atomic within one D1 database.
+Each batch belongs to one client or one session. Start with `withSession('first-primary')` when the first read must use the primary. Resume a bookmark only on its original database and account or tenant. Discard bookmarks after a move. A batch is atomic within one D1 database.
 
-A tenant Gateway requires a tenant. The other modes reject tenant selection. Use `d1works(binding)` for read-only, role and global services. An unrestricted global service also allows writes and `exec`. Both ends require protocol version 1. Deploy matching client and Gateway versions together. A rejected or lost response may follow an executed write. Use idempotent operations where retries matter.
+Use `{ tenant }` for tenant routing and `{ scopeId }` for scoped roles. Use `d1works(binding)` for read-only, unscoped role and global services. An unrestricted global service also allows writes and `exec`. Both ends require protocol version 1. Deploy matching client and Gateway versions together. A rejected or lost response may follow an executed write. Use idempotent operations where retries matter.
 
 ## Gateway errors
 
@@ -80,7 +81,7 @@ The raw client surfaces a `D1WorksError` with a `code` for gateway errors. Drizz
 
 | Code | Meaning |
 | --- | --- |
-| `SCOPE_MISMATCH` | Wrong gateway mode or session shard |
+| `SCOPE_MISMATCH` | Missing or unexpected scope ID, wrong Gateway mode or session shard |
 | `PERMISSION_DENIED` | Missing or unknown service role, or a statement failed a permission check. Check the binding, tables, update columns and supported SQL. |
 | `UNKNOWN_TENANT` | Missing or inactive placement |
 | `SCHEMA_MISMATCH` | Invalid table metadata or incompatible registry schema version |

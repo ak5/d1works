@@ -22,13 +22,18 @@ type Check<T extends true> = T
 
 // Typecheck only. The stock driver must see the same client and schema with either binding.
 export async function parity(binding: D1Database, gateway: Fetcher) {
-  // @ts-expect-error an explicit scope must include a tenant
+  // @ts-expect-error an explicit scope must include an identifier
   d1works(gateway, {})
+  // @ts-expect-error tenant routing and account-scoped roles are separate configurations
+  d1works(gateway, { tenant: 'a', scopeId: 'a' })
+  // @ts-expect-error scope IDs are text
+  d1works(gateway, { scopeId: 1 })
   // @ts-expect-error an absent tenant must not be passed as a global binding
   d1works(gateway, undefined)
   const direct = drizzle(binding, { schema })
   const db = drizzle(d1works(gateway), { schema })
   const tenant = drizzle(d1works(gateway, { tenant: 'a' }), { schema })
+  const scoped = drizzle(d1works(gateway, { scopeId: 'a' }), { schema })
   const nested = await db.query.documents.findMany({ with: { owner: true } })
   const joined = await tenant.select().from(documents).leftJoin(owners, eq(documents.ownerId, owners.id))
   const batch = await db.batch([
@@ -40,9 +45,10 @@ export async function parity(binding: D1Database, gateway: Fetcher) {
   const checks: [
     Check<Equal<typeof direct, typeof db>>,
     Check<Equal<typeof direct, typeof tenant>>,
+    Check<Equal<typeof direct, typeof scoped>>,
     Check<Equal<typeof joined, { documents: Document, owners: Owner | null }[]>>,
     Check<Equal<typeof batch, [{ key: number }[], Document[]]>>,
-  ] = [true, true, true, true]
+  ] = [true, true, true, true, true]
   for (const row of nested) {
     // @ts-expect-error optional owner requires a null check
     row.owner.id

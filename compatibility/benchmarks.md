@@ -46,7 +46,7 @@ Both routes use raw bindings to isolate routing overhead. Each scenario runs a f
 
 ## Service permissions on Cloudflare
 
-Run `nice -n 10 pnpm bench:roles:remote` with the [packed Gateway](../CONTRIBUTING.md#gateway-checks) and an authorized test account. This uses a separate [invoice fixture](../examples/billing) with one D1 database and four private Workers. The [results and method](service-permissions.md) cover direct D1, fixed TypeScript RPC, a read-only Gateway and a Gateway with service roles.
+Run `nice -n 10 pnpm bench:roles:remote` with the [packed Gateway](../CONTRIBUTING.md#gateway-checks) and an authorized test account. This uses a separate [invoice fixture](../examples/billing) with one D1 database and four private Workers. The [results and method](service-permissions.md) compare direct D1, fixed TypeScript RPC, a read-only Gateway and service roles with handwritten or automatic account filters.
 
 ## Disposable Cloudflare comparison
 

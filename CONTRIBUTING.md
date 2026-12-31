@@ -62,7 +62,7 @@ Each fixture creates a disposable D1 database. Gateway tests also deploy a priva
 
 The [hosted test](compatibility/remote-bindings.mjs) sends a GET request before using a new service binding. If the service is unavailable during deployment, the test can open up to four fresh sessions. It never retries a SQL write.
 
-Use `nice -n 10 pnpm bench:roles:remote` to [compare service permissions](compatibility/service-permissions.md) with direct D1 and a fixed TypeScript RPC service. This benchmark deploys three additional private Workers with suffixes `-caller`, `-rpc` and `-reader`. It replaces `results/roles-remote.json`.
+Use `nice -n 10 pnpm bench:roles:remote` to [compare automatic and handwritten account filters](compatibility/service-permissions.md) on hosted D1. The benchmark adds 4,096 invoices and deploys three additional private Workers with suffixes `-caller`, `-rpc` and `-reader`. It replaces `results/scopes-remote.json`.
 
 ## Release
 

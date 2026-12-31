@@ -51,14 +51,22 @@ export function wrangler(name, d1_databases, vars, main = 'worker/index.js') {
 // Combine grants only for offline schema checks. Deploy each role separately in the map.
 function roleTables(roles) {
   check(record(roles) && Object.keys(roles).length, 'Expected at least one service role')
-  const read = new Set(), update = new Map()
+  const read = new Set(), update = new Map(), scopes = new Map()
   for (const [role, grants] of Object.entries(roles)) {
     check(/^[a-z][a-z0-9_-]{0,63}$/.test(role), 'Invalid role name: ' + role)
-    check(record(grants) && Object.keys(grants).every(k => k === 'read' || k === 'update'),
-      'Only read and update grants are supported for ' + role)
+    check(record(grants) && Object.keys(grants).every(k => ['read', 'update', 'scopeColumn'].includes(k)),
+      'Unknown role grant for ' + role)
     check(Array.isArray(grants.read) && grants.read.length && new Set(grants.read).size === grants.read.length,
       'Expected distinct read tables for ' + role)
     for (const table of grants.read) read.add(table)
+    if (grants.scopeColumn !== undefined) {
+      check(typeof grants.scopeColumn === 'string', 'Expected a scopeColumn name for ' + role)
+      check(grants.update === undefined, 'A scoped role cannot have update grants: ' + role)
+      for (const table of grants.read) {
+        if (!scopes.has(table)) scopes.set(table, new Set())
+        scopes.get(table).add(grants.scopeColumn)
+      }
+    }
     if (grants.update === undefined) continue
     check(record(grants.update) && Object.keys(grants.update).length, 'Expected update tables for ' + role)
     for (const [table, columns] of Object.entries(grants.update)) {
@@ -69,7 +77,7 @@ function roleTables(roles) {
       for (const field of columns) update.get(table).add(field)
     }
   }
-  return { read: [...read], update }
+  return { read: [...read], update, scopes }
 }
 
 export async function project(command, config, global) {

@@ -70,7 +70,7 @@ test('service roles use a named entrypoint and validate all grants before genera
   save(settings)
   const checked = await run('check')
   assert.deepEqual(checked.roles, settings.roles)
-  assert.deepEqual(checked.readOnly, ['payments'])
+  assert.deepEqual(checked.readOnly, ['payments', 'subscriptions'])
   const generated = await run('generate')
   const cfg = read(generated.config)
   assert.equal(cfg.main, 'worker/access.js')
@@ -93,12 +93,41 @@ test('service roles use a named entrypoint and validate all grants before genera
     { read: [] }, { read: ['missing'] }, { read: ['invoices'], delete: ['invoices'] },
     { read: ['invoices'], update: { payments: ['provider_ref'] } },
     { read: ['invoices'], update: {} }, { read: ['invoices'], update: null },
+    { read: ['invoices'], scopeColumn: 'account_id', update: { invoices: ['status'] } },
+    ...[null, 1, '', 'owner.id', 'rowid', 'tenant_id'].map(scopeColumn => ({ read: ['invoices'], scopeColumn })),
     ...invalidColumns.map(invoices => ({ read: ['invoices'], update: { invoices } })),
   ]) {
     save({ ...settings, roles: { ...settings.roles, support: grant } })
-    await assert.rejects(run('generate'), /read|update|identifier|grant/i)
+    await assert.rejects(run('generate'), /read|update|identifier|grant|scopeColumn/i)
   }
   assert.deepEqual(read(generated.config), cfg)
+})
+
+test('every table in a scoped role needs an indexed, case-sensitive account key', async t => {
+  const { dir, run, save } = setup(t)
+  const { name, database } = read('examples/billing/d1works.json')
+  mkdirSync(join(dir, 'migrations'))
+  save({ name, database, migrations: 'migrations', roles: {
+    support: { read: ['plans', 'invoices'], scopeColumn: 'account_id' },
+    finance: { read: ['invoices'] },
+  } })
+  const schema = (column, index = '') => writeFileSync(join(dir, 'migrations/001.sql'), `
+    CREATE TABLE plans(account_id TEXT PRIMARY KEY NOT NULL);
+    CREATE TABLE invoices(id INTEGER PRIMARY KEY, ${column});
+    ${index && 'CREATE INDEX idx ON invoices' + index + ';'}`)
+  for (const column of ['owner TEXT NOT NULL', 'account_id TEXT', 'account_id INTEGER NOT NULL',
+    'account_id TEXT NOT NULL AS (id) STORED']) {
+    schema(column)
+    await assert.rejects(run('check'), /invoices requires account_id TEXT NOT NULL/)
+  }
+  schema('account_id TEXT NOT NULL COLLATE NOCASE', '(account_id COLLATE BINARY)')
+  await assert.rejects(run('check'), /BINARY collation/)
+  for (const index of ['', '(id, account_id)', '(account_id COLLATE NOCASE)', '(account_id) WHERE id>0']) {
+    schema('account_id TEXT NOT NULL', index)
+    await assert.rejects(run('check'), /index starting with account_id/)
+  }
+  schema('account_id TEXT NOT NULL', '(account_id, id)')
+  assert.deepEqual((await run('check')).tables.invoices, ['id', 'account_id'])
 })
 
 test('update grants reject indirect writes, generated fields and managed tables', async t => {

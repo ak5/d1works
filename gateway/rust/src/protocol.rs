@@ -22,7 +22,9 @@ enum Operation {
 }
 
 // An explicit null or empty scope must never fall back to the global binding.
-fn scope_string<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+pub(crate) fn scope_string<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
     let value = String::deserialize(d)?;
     if value.trim().is_empty() {
         return Err(serde::de::Error::custom("Empty scope"));
@@ -35,6 +37,8 @@ fn scope_string<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<S
 struct Query {
     #[serde(default, deserialize_with = "scope_string")]
     tenant: Option<String>,
+    #[serde(default, deserialize_with = "scope_string")]
+    scope_id: Option<String>,
     #[serde(default, deserialize_with = "scope_string")]
     session: Option<String>,
     method: Operation,
@@ -85,6 +89,9 @@ impl Query {
         if roles.is_some() && (scope != "roles" || env.var("D1WORKS_READ_TABLES").is_ok()) {
             return Err(routing::INVALID_ROLES.into());
         }
+        if self.scope_id.is_some() && scope != "roles" {
+            return Err("Gateway scope mismatch".into());
+        }
         let binding = match (scope.as_str(), self.tenant.as_deref()) {
             ("tenant", Some(tenant)) => routing::scope(env, tenant, &mut self.statements).await?,
             ("read-only", None) => {
@@ -94,7 +101,7 @@ impl Query {
                 let config = env
                     .var("D1WORKS_READ_TABLES")
                     .map_err(|_| routing::INVALID_READ)?;
-                routing::check_reads(&config.to_string(), &self.statements)?;
+                routing::check_reads(&config.to_string(), &mut self.statements)?;
                 "DB".into()
             }
             ("roles", None) => {
@@ -103,7 +110,12 @@ impl Query {
                 }
                 let config = roles.ok_or(routing::INVALID_ROLES)?;
                 let binding = ctx.props::<Binding>().map_err(|_| routing::DENIED)?;
-                routing::check_role(&config.to_string(), &binding.role, &self.statements)?;
+                routing::check_role(
+                    &config.to_string(),
+                    &binding.role,
+                    self.scope_id.as_deref(),
+                    &mut self.statements,
+                )?;
                 "DB".into()
             }
             ("global", None) if env.var("D1WORKS_READ_TABLES").is_err() => "DB".into(),
@@ -167,13 +179,14 @@ fn code(err: &Error) -> &'static str {
         "Unknown or inactive tenant" => "UNKNOWN_TENANT",
         "Invalid tenant schema" | "Tenant schema mismatch" => "SCHEMA_MISMATCH",
         "D1 statement limit exceeded"
-        | "Tenant scope requires one free D1 parameter"
+        | "Scope requires one free D1 parameter"
         | "Scoped SQL exceeds the D1 statement limit" => "LIMIT_EXCEEDED",
         "Missing tenant routes"
         | "Invalid tenant routes"
         | "Invalid shard"
         | "Expected either a route map or a registry version" => "INVALID_CONFIG",
         "Invalid D1 request"
+        | "Invalid scope ID"
         | "Invalid tenant"
         | "Expected one statement or a nonempty batch"
         | "Invalid options for this method"

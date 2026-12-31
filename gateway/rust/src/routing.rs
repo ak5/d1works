@@ -32,16 +32,19 @@ struct Routes {
     read_only: BTreeSet<String>,
 }
 
+fn valid_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 pub async fn scope(
     env: &worker::Env,
     tenant: &str,
     statements: &mut [Statement],
 ) -> worker::Result<String> {
-    if !(1..=128).contains(&tenant.len())
-        || !tenant
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
+    if !valid_id(tenant) {
         return Err("Invalid tenant".into());
     }
     let config = env
@@ -191,6 +194,33 @@ struct Read<'a> {
 }
 
 impl Read<'_> {
+    fn scoped_sql(
+        &self,
+        input: &str,
+        has_with: bool,
+        source: impl Fn(&str) -> Checked<String>,
+    ) -> Checked<String> {
+        let mut views = Vec::new();
+        for name in &self.tables {
+            views.push(format!("\"{name}\" AS ({})", source(name)?));
+        }
+        let mut sql = format!("WITH {}", views.join(", "));
+        if has_with {
+            if !input
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("with"))
+            {
+                return Err(INVALID);
+            }
+            sql.push_str(", ");
+            sql.push_str(&input[4..]);
+        } else {
+            sql.push(' ');
+            sql.push_str(input);
+        }
+        Ok(sql)
+    }
+
     fn field(&self, name: &str) -> Checked<()> {
         let name = identifier(name)?;
         if let Some(fields) = self.write_fields
@@ -526,9 +556,11 @@ fn parse<'a>(arena: &'a Bump, input: &'a str) -> Checked<Stmt<'a>> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Grants {
     read: BTreeSet<String>,
+    #[serde(default, deserialize_with = "crate::protocol::scope_string")]
+    scope_column: Option<String>,
     #[serde(default)]
     update: BTreeMap<String, BTreeSet<String>>,
 }
@@ -536,6 +568,11 @@ struct Grants {
 impl Grants {
     fn valid(&self) -> bool {
         !self.read.is_empty()
+            && self.scope_column.as_ref().is_none_or(|column| {
+                self.update.is_empty()
+                    && column != "__proto__"
+                    && identifier(column).as_ref() == Ok(column)
+            })
             && self.read.iter().all(|name| {
                 identifier(name).as_ref() == Ok(name)
                     && !name.starts_with("sqlite_")
@@ -557,7 +594,7 @@ impl Grants {
             })
     }
 
-    fn check(&self, stmt: &Statement) -> Checked<()> {
+    fn check(&self, stmt: &Statement) -> Checked<Option<String>> {
         let input = number(&stmt.sql, stmt.params.len())?;
         let arena = Bump::new();
         let mut read = Read::default();
@@ -566,6 +603,17 @@ impl Grants {
                 read.select(query)?;
                 if !read.tables.is_subset(&self.read) || !read.ctes.is_disjoint(&self.read) {
                     return Err(DENIED);
+                }
+                if let Some(column) = &self.scope_column
+                    && !read.tables.is_empty()
+                {
+                    let index = stmt.params.len() + 1;
+                    // Qualify the column so a missing live column cannot become a string literal.
+                    return read.scoped_sql(&input, query.with.is_some(), |name| {
+                        Ok(format!(
+                            r#"SELECT * FROM main."{name}" WHERE "{name}"."{column}" COLLATE BINARY = ?{index}"#
+                        ))
+                    }).map(Some);
                 }
             }
             Stmt::Update {
@@ -601,29 +649,45 @@ impl Grants {
             }
             _ => return Err(DENIED),
         }
-        Ok(())
+        Ok(None)
     }
 
     // No statement is prepared against D1 until the whole batch passes.
-    fn batch(&self, statements: &[Statement]) -> Checked<()> {
-        statements
-            .iter()
-            .try_for_each(|stmt| self.check(stmt).map_err(|_| DENIED))
+    fn batch(&self, scope_id: Option<&str>, statements: &mut [Statement]) -> Checked<()> {
+        if self.scope_column.is_some() != scope_id.is_some() {
+            return Err("Gateway scope mismatch");
+        }
+        if scope_id.is_some_and(|id| !valid_id(id)) {
+            return Err("Invalid scope ID");
+        }
+        for stmt in statements {
+            if let Some(sql) = self.check(stmt).map_err(|_| DENIED)? {
+                stmt.sql = sql;
+                bind_scope(stmt, scope_id.ok_or(DENIED)?)?;
+            }
+        }
+        Ok(())
     }
 }
 
-pub fn check_reads(config: &str, statements: &[Statement]) -> Checked<()> {
+pub fn check_reads(config: &str, statements: &mut [Statement]) -> Checked<()> {
     let grants = Grants {
         read: serde_json::from_str(config).map_err(|_| INVALID_READ)?,
+        scope_column: None,
         update: BTreeMap::new(),
     };
     if !grants.valid() {
         return Err(INVALID_READ);
     }
-    grants.batch(statements)
+    grants.batch(None, statements)
 }
 
-pub fn check_role(config: &str, role: &str, statements: &[Statement]) -> Checked<()> {
+pub fn check_role(
+    config: &str,
+    role: &str,
+    scope_id: Option<&str>,
+    statements: &mut [Statement],
+) -> Checked<()> {
     let roles: BTreeMap<String, Grants> =
         serde_json::from_str(config).map_err(|_| INVALID_ROLES)?;
     if roles.is_empty()
@@ -638,7 +702,7 @@ pub fn check_role(config: &str, role: &str, statements: &[Statement]) -> Checked
     {
         return Err(INVALID_ROLES);
     }
-    roles.get(role).ok_or(DENIED)?.batch(statements)
+    roles.get(role).ok_or(DENIED)?.batch(scope_id, statements)
 }
 
 fn rewrite(
@@ -671,28 +735,12 @@ fn rewrite(
             if check.tables.is_empty() {
                 return Ok(());
             }
-            let mut views = Vec::new();
-            for name in &check.tables {
+            check.scoped_sql(&input, query.with.is_some(), |name| {
                 let fields = quote(columns(tables, name)?);
-                views.push(format!(
-                    "\"{name}\" AS (SELECT {fields} FROM main.\"{name}\" WHERE tenant_id = {scope})"
-                ));
-            }
-            let mut sql = format!("WITH {}", views.join(", "));
-            if query.with.is_some() {
-                if !input
-                    .get(..4)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("with"))
-                {
-                    return Err(INVALID);
-                }
-                sql.push_str(", ");
-                sql.push_str(&input[4..]);
-            } else {
-                sql.push(' ');
-                sql.push_str(&input);
-            }
-            sql
+                Ok(format!(
+                    "SELECT {fields} FROM main.\"{name}\" WHERE tenant_id = {scope}"
+                ))
+            })?
         }
         Stmt::Insert {
             with: None,
@@ -785,13 +833,17 @@ fn rewrite(
         }
         _ => return Err(UNSUPPORTED),
     };
+    bind_scope(stmt, tenant)
+}
+
+fn bind_scope(stmt: &mut Statement, id: &str) -> Checked<()> {
     if stmt.params.len() >= 100 {
-        return Err("Tenant scope requires one free D1 parameter");
+        return Err("Scope requires one free D1 parameter");
     }
     if stmt.sql.len() > 100_000 {
         return Err("Scoped SQL exceeds the D1 statement limit");
     }
-    stmt.params.push(tenant.into());
+    stmt.params.push(id.into());
     Ok(())
 }
 
@@ -816,11 +868,11 @@ mod tests {
             sql: sql.into(),
             params: vec![],
         };
-        let report = statement(
+        let mut report = statement(
             "WITH totals AS (SELECT * FROM usage_totals)
             SELECT sum(t.amount) FROM totals t JOIN MODELS m USING(id)",
         );
-        assert!(check_reads(config, std::slice::from_ref(&report)).is_ok());
+        assert!(check_reads(config, std::slice::from_mut(&mut report)).is_ok());
         for bad in [
             "",
             "null",
@@ -830,7 +882,7 @@ mod tests {
             r#"["models","_cf_KV"]"#,
         ] {
             assert_eq!(
-                check_reads(bad, std::slice::from_ref(&report)),
+                check_reads(bad, std::slice::from_mut(&mut report)),
                 Err(INVALID_READ)
             );
         }
@@ -853,7 +905,7 @@ mod tests {
             "DROP TABLE models",
         ] {
             assert_eq!(
-                check_reads(config, &[statement("SELECT 1"), statement(sql)]),
+                check_reads(config, &mut [statement("SELECT 1"), statement(sql)]),
                 Err(DENIED),
                 "{sql}"
             );
@@ -871,7 +923,8 @@ mod tests {
             check_role(
                 config,
                 role,
-                &[Statement {
+                None,
+                &mut [Statement {
                     sql: sql.into(),
                     params: vec![],
                 }],
@@ -914,7 +967,103 @@ mod tests {
             r#"{"x":{"read":["invoices"],"update":{"invoices":["*"]}}}"#,
             r#"{"x":{"read":["invoices"],"delete":["invoices"]}}"#,
         ] {
-            assert_eq!(check_role(invalid, "x", &[]), Err(INVALID_ROLES));
+            assert_eq!(check_role(invalid, "x", None, &mut []), Err(INVALID_ROLES));
+        }
+    }
+
+    #[test]
+    fn scope_ids_are_required_only_for_read_only_scoped_roles() {
+        let config = r#"{
+            "support":{"read":["invoices"],"scopeColumn":"account_id"},
+            "billing":{"read":["invoices"]}
+        }"#;
+        let scope = Some("acme");
+        for (role, id) in [("support", None), ("billing", scope)] {
+            assert_eq!(
+                check_role(config, role, id, &mut []),
+                Err("Gateway scope mismatch")
+            );
+        }
+        for id in ["", "a:b", "a b", &"x".repeat(129)] {
+            assert_eq!(
+                check_role(config, "support", Some(id), &mut []),
+                Err("Invalid scope ID")
+            );
+        }
+        for column in [
+            "null",
+            "42",
+            r#""""#,
+            r#""Account""#,
+            r#""tenant_id""#,
+            r#""a.b""#,
+            r#""rowid""#,
+        ] {
+            let bad = config.replace("\"account_id\"", column);
+            assert_eq!(
+                check_role(&bad, "support", None, &mut []),
+                Err(INVALID_ROLES)
+            );
+        }
+        let bad = r#"{"x":{"read":["invoices"],"scopeColumn":"account_id","update":{"invoices":["status"]}}}"#;
+        assert_eq!(check_role(bad, "x", scope, &mut []), Err(INVALID_ROLES));
+    }
+
+    #[test]
+    fn scoped_reads_reuse_one_binding_for_all_sources() {
+        let config = r#"{"support":{"read":["invoices","plans"],"scopeColumn":"customer_id"}}"#;
+        let scoped = |sql: &str, n: usize| -> Checked<Statement> {
+            let mut stmt = Statement {
+                sql: sql.into(),
+                params: vec![1.into(); n],
+            };
+            check_role(
+                config,
+                "support",
+                Some("acme"),
+                std::slice::from_mut(&mut stmt),
+            )?;
+            Ok(stmt)
+        };
+        let stmt = scoped(
+            "/* report */ WITH recent AS (SELECT * FROM invoices WHERE id > ?2)
+             SELECT * FROM recent LEFT JOIN plans p ON p.id=?1
+             WHERE EXISTS (SELECT 1 FROM invoices WHERE id=?)",
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            stmt.sql
+                .matches("\"customer_id\" COLLATE BINARY = ?4")
+                .count(),
+            2
+        );
+        assert!(stmt.sql.contains("WHERE id=?3"));
+        assert!(!stmt.sql.contains("acme"));
+        assert_eq!(
+            serde_json::json!(stmt.params),
+            serde_json::json!([1, 1, 1, "acme"])
+        );
+        assert!(scoped("SELECT 1", 0).unwrap().params.is_empty());
+        assert!(scoped("SELECT ?99 FROM invoices", 99).is_ok());
+        assert_eq!(
+            scoped("SELECT ?100 FROM invoices", 100).err(),
+            Some("Scope requires one free D1 parameter")
+        );
+        let long = format!("SELECT * FROM invoices --{}", " ".repeat(99_970));
+        assert_eq!(
+            scoped(&long, 0).err(),
+            Some("Scoped SQL exceeds the D1 statement limit")
+        );
+        for sql in [
+            "WITH invoices AS (SELECT 1) SELECT * FROM invoices",
+            "SELECT * FROM main.invoices",
+            "SELECT * FROM invoices UNION SELECT * FROM payments",
+            "SELECT * FROM invoices WHERE id IN (SELECT id FROM payments)",
+            "UPDATE invoices SET status='paid' WHERE id=1",
+            "DELETE FROM invoices",
+        ] {
+            assert_eq!(scoped(sql, 0).err(), Some(DENIED), "{sql}");
         }
     }
 

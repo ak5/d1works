@@ -33,7 +33,7 @@ Choose the package that fits your app. You can use either one alone or install b
 | Package | Use it when | CLI and configuration |
 | --- | --- | --- |
 | **D1Works** (`d1works`) | Your Worker uses its own D1 bindings. You need summaries, history, time buckets or shard selection. | `d1works` reads `d1works.config.ts` or `.mjs`. |
-| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Limit which tables a Worker can read and which columns it can update. Or route tenant queries and add row filters automatically. | `d1works-gateway` reads `d1works.json`. |
+| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Limit reads by table or account. Allow updates to specific columns. Or route tenant queries across databases. | `d1works-gateway` reads `d1works.json`. |
 
 The split packages are available from this checkout. The [published alpha.2 archive](https://github.com/ak5/d1works/tree/v0.1.0-alpha.2#install) has its own instructions. Use Node.js 22.18 or later for the CLIs.
 
@@ -212,7 +212,7 @@ const totals = await reports.prepare(
 
 The Gateway rejects writes and reads from the underlying `model_calls` table. [Run the reporting example](gateway/README.md#read-only-reports-on-one-database) with plain SQL or use the same binding with Drizzle.
 
-**Can billing mark invoices paid while support can only read them?**
+**Can support see just one customer’s invoices while billing works across accounts?**
 
 Give each Worker a [service role](gateway/README.md#service-roles) on one private Gateway. Define the allowed tables and columns in `d1works.json`.
 
@@ -223,12 +223,23 @@ Give each Worker a [service role](gateway/README.md#service-roles) on one privat
       "read": ["invoices", "payments"],
       "update": { "invoices": ["status", "paid_at"] }
     },
-    "support": { "read": ["invoices"] }
+    "support": { "read": ["invoices", "subscriptions"], "scopeColumn": "account_id" }
   }
 }
 ```
 
-Each Worker gets its role through its service binding. [Support](examples/billing/support.ts) uses `d1works(env.DB)`. [Billing](examples/billing/billing.ts) uses `drizzle(d1works(env.DB))`. Neither can change the invoice amount. Each can see **every invoice**. Your app must check which invoices the user can see.
+The service binding selects the role. The [support app](examples/billing/support.ts) must check the agent’s access to the account first. Pass the authorized account ID once per request.
+
+```ts
+const support = d1works(env.DB, { scopeId: account.id })
+const balance = await support.prepare(
+  "SELECT sum(amount_cents) AS cents FROM invoices WHERE status = 'open'",
+).first()
+```
+
+The Gateway adds the account filter before D1 calculates the sum. The same filter applies to queries through `drizzle(support)`. [Billing](examples/billing/billing.ts) can match payments across accounts and mark invoices paid. Neither role can change the amount.
+
+[Run the two-account example](gateway/README.md#limit-reads-to-one-account) or [compare the cost of automatic and handwritten filters](compatibility/service-permissions.md).
 
 **Can the shipping app omit the tenant filter?**
 
@@ -241,7 +252,7 @@ import { drizzle } from 'drizzle-orm/d1'
 const db = drizzle(d1works(env.GATEWAY, { tenant: storeId }))
 ```
 
-The [Gateway roadmap](gateway/README.md#roadmap) lists planned features, including row-level policies, usage budgets and query caching.
+The [Gateway roadmap](gateway/README.md#roadmap) includes identity checks, usage budgets and query caching.
 
 ## Benchmarks
 
@@ -258,7 +269,7 @@ One view cut reads for the hourly chart by 80% and added 50% more writes. At one
 
 History also adds writes. In a [local D1 test](results/extensions.json), editing one row required three writes with history and one without it.
 
-Direct shard selection runs inside your Worker. The optional Gateway adds one service call per query or batch. Compare [service roles, read-only access, a small RPC service and direct D1](compatibility/service-permissions.md) or check the [tenant routing measurements](compatibility/performance.md).
+Direct shard selection runs inside your Worker. The optional Gateway adds one service call per query or batch. In our [hosted invoice test](compatibility/service-permissions.md), a lookup took 5 ms directly and 9 ms through the Gateway at the median. Handwritten and automatic account filters read the same number of rows. See also the [tenant routing measurements](compatibility/performance.md).
 
 [Benchmark method](compatibility/benchmarks.md) · [Free and Paid plans](compatibility/platform.md) · [Worker experiments](compatibility/transport.md)
 

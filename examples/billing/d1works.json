@@ -7,6 +7,6 @@
       "read": ["invoices", "payments"],
       "update": { "invoices": ["status", "paid_at"] }
     },
-    "support": { "read": ["invoices"] }
+    "support": { "read": ["invoices", "subscriptions"], "scopeColumn": "account_id" }
   }
 }

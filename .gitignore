@@ -24,6 +24,7 @@ results/*
 !results/rollups-remote.json
 !results/roles-remote.json
 !results/roles-remote-first.json
+!results/scopes-remote.json
 !results/native.json
 !results/drizzle-remote-first.json
 !results/drizzle-remote-second.json

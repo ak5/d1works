@@ -9,7 +9,7 @@ import { summarize } from './measure.mjs'
 
 // Tail only the Worker that calls D1, in a separate pass so logging cannot affect the latency test.
 async function cpuTimes(caller, path, workload, { name, wrangler, cwd, env }) {
-  const suffix = { direct: 'caller', roles: 'gateway', reader: 'reader', rpc: 'rpc' }[path]
+  const suffix = { direct: 'caller', roles: 'gateway', scoped: 'gateway', reader: 'reader', rpc: 'rpc' }[path]
   const worker = name + '-' + suffix
   const tail = spawn(wrangler, ['tail', worker, '--format', 'json'], {
     cwd, env, timeout: 45_000, stdio: ['ignore', 'pipe', 'inherit'],
@@ -46,7 +46,9 @@ async function cpuTimes(caller, path, workload, { name, wrangler, cwd, env }) {
 }
 
 export async function measureRoles(configPath, wasmBytes, deployment) {
-  const rounds = 48, warmups = 4
+  const rounds = 50, warmups = 5
+  const paths = ['direct', 'rpc', 'reader', 'roles', 'scoped']
+  const workloads = ['point', 'batch8', 'aggregate']
   const samples = [], results = [], cpu = [], controls = []
   const proxy = await remoteBindings(configPath)
   try {
@@ -54,29 +56,33 @@ export async function measureRoles(configPath, wasmBytes, deployment) {
       const response = await proxy.env.CALLER.fetch('https://bench.internal/?round=' + round)
       assert.ok(response.ok, 'Benchmark caller returned HTTP ' + response.status)
       const data = await response.json()
-      assert.equal(data.samples.length, 8)
-      assert.equal(data.controls.length, 3)
+      assert.equal(data.samples.length, paths.length * workloads.length)
+      assert.equal(data.controls.length, paths.length - 1)
       if (round >= warmups) controls.push(...data.controls)
       for (const { path, workload, ms, services, result } of data.samples) {
         assert.equal(services, path === 'direct' ? 0 : 1)
-        assert.equal(result.length, workload === 'point' ? 1 : 8)
+        assert.equal(result.length, workload === 'batch8' ? 8 : 1)
         assert.ok(Number.isFinite(ms) && ms >= 0)
         let sqlMs = 0, reads = 0, writes = 0
         for (const [index, { results, meta }] of result.entries()) {
-          assert.deepEqual(results, [{ id: 1042 + index % 2, amount_cents: index % 2 ? 2800 : 12500,
-            status: 'open', paid_at: null }])
+          assert.deepEqual(results, workload === 'aggregate' ? [{ n: 64, cents: 135424 }] : [{
+            id: 10000 + index * 64, amount_cents: 100 + index * 64, status: 'open', paid_at: null,
+          }])
           reads += meta.rows_read
           writes += meta.rows_written
           sqlMs += meta.timings?.sql_duration_ms ?? meta.duration
         }
-        assert.equal(reads, result.length)
+        assert.ok(Number.isFinite(reads) && reads > 0)
+        if (workload !== 'aggregate') assert.equal(reads, result.length)
         assert.equal(writes, 0)
         if (round >= warmups) samples.push({ path, workload, ms, services, reads, writes, sqlMs,
           caller: data.colo, database: result[0].meta.served_by_colo })
       }
     }
-    for (const workload of ['point', 'batch8']) {
-      for (const path of ['direct', 'rpc', 'reader', 'roles']) {
+    for (const workload of workloads) {
+      const rows = samples.filter(s => s.workload === workload).map(s => s.reads)
+      assert.equal(new Set(rows).size, 1, 'Investigate inconsistent rows read for ' + workload)
+      for (const path of paths) {
         const group = samples.filter(s => s.path === path && s.workload === workload)
         assert.equal(group.length, rounds)
         const { p50, p95, reads, writes, sqlMs } = summarize(path, workload, group)
@@ -91,5 +97,5 @@ export async function measureRoles(configPath, wasmBytes, deployment) {
   }
   console.table(results)
   mkdirSync('results', { recursive: true })
-  writeFileSync('results/roles-remote.json', JSON.stringify({ rounds, warmups, wasmBytes, results, cpu, controls, samples }) + '\n')
+  writeFileSync('results/scopes-remote.json', JSON.stringify({ rounds, warmups, wasmBytes, results, cpu, controls, samples }) + '\n')
 }

@@ -33,10 +33,19 @@ function param(value: unknown): Param {
   throw new Error('D1_TYPE_ERROR: ' + cause.message, { cause })
 }
 
-export function d1works(gateway: Pick<Fetcher, 'fetch'>, ...scope: [] | [{ tenant: string }]): D1Database {
+type Scope = { tenant: string, scopeId?: never } | { scopeId: string, tenant?: never }
+
+export function d1works(gateway: Pick<Fetcher, 'fetch'>, ...scope: [] | [Scope]): D1Database {
   const tenant = scope[0]?.tenant
-  if (scope.length) checkIdentifier(tenant)
-  const prefix = tenant ? `d1works:${tenant}:` : ''
+  const scopeId = scope[0]?.scopeId
+  if (scope.length) {
+    if (scope.length !== 1 || !scope[0] || Object.keys(scope[0]).length !== 1) {
+      throw new TypeError('Expected one tenant or scopeId')
+    }
+    checkIdentifier(Object.hasOwn(scope[0], 'scopeId') ? scopeId : tenant)
+  }
+  // '=' cannot occur in a tenant ID, even for a tenant named "scope".
+  const prefix = scopeId ? `d1works:scope=${scopeId}:` : tenant ? `d1works:${tenant}:` : ''
 
   function client(initial?: string) {
     let session = initial
@@ -48,7 +57,7 @@ export function d1works(gateway: Pick<Fetcher, 'fetch'>, ...scope: [] | [{ tenan
       const response = await gateway.fetch('https://gateway.internal/d1', {
         method: 'POST',
         headers: { 'content-type': 'application/json', [versionHeader]: version },
-        body: JSON.stringify({ tenant, method, statements, session, ...extra }),
+        body: JSON.stringify({ tenant, scopeId, method, statements, session, ...extra }),
       })
       if (response.headers.get(versionHeader) !== version) {
         throw new D1WorksError('VERSION_MISMATCH', 'Incompatible D1Works gateway. Expected protocol version ' + version)
@@ -97,7 +106,7 @@ export function d1works(gateway: Pick<Fetcher, 'fetch'>, ...scope: [] | [{ tenan
         return current === null ? null : prefix + current
       },
       async exec(sql: string) {
-        if (tenant) throw new Error('exec is unavailable for tenants')
+        if (prefix) throw new Error('exec is unavailable for tenant and account scopes')
         return send<D1ExecResult>('exec', [{ sql, params: [] }])
       },
     }
@@ -109,8 +118,8 @@ export function d1works(gateway: Pick<Fetcher, 'fetch'>, ...scope: [] | [{ tenan
     withSession(input) {
       const start = input?.trim() || 'first-unconstrained'
       const constraint = start === 'first-primary' || start === 'first-unconstrained'
-      if (!constraint && (tenant ? !start.startsWith(prefix) || start === prefix : start.startsWith('d1works:'))) {
-        throw new Error('Session bookmark does not belong to this tenant')
+      if (!constraint && (prefix ? !start.startsWith(prefix) || start === prefix : start.startsWith('d1works:'))) {
+        throw new Error('Session bookmark does not belong to this scope')
       }
       const { prepare, batch, getBookmark } = client(constraint ? start : start.slice(prefix.length))
       return { prepare, batch, getBookmark }

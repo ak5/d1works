@@ -34,6 +34,14 @@ function verifyHistory(name, columns, schema, triggers) {
   return base
 }
 
+function checkScopeColumn(db, name, fields, column) {
+  const field = fields.find(c => c.name === column)
+  check(field?.type === 'TEXT' && field.notnull && !field.hidden, `${name} requires ${column} TEXT NOT NULL`)
+  // An index can override the column's collation. Check the column itself too.
+  const comparison = db.prepare(`EXPLAIN SELECT "${column}" = ? FROM main."${name}"`).all('a').find(r => r.opcode === 'Eq')
+  check(comparison?.p4?.toUpperCase().startsWith('BINARY-'), `${name}.${column} requires BINARY collation`)
+}
+
 export function inspect(db) {
   const all = (sql, ...params) => db.prepare(sql).all(...params)
   const schema = all(`SELECT type,name,tbl_name,sql FROM main.sqlite_schema
@@ -51,15 +59,11 @@ export function inspect(db) {
     identifier(name)
     const fields = all("SELECT * FROM pragma_table_xinfo(?, 'main') ORDER BY cid", name)
     check(fields.length <= 100, `${name} exceeds D1's 100-column table limit`)
-    const tenant = fields.find(c => c.name === 'tenant_id')
-    check(tenant?.type === 'TEXT' && tenant.notnull, `${name} requires tenant_id TEXT NOT NULL`)
+    checkScopeColumn(db, name, fields, 'tenant_id')
     for (const field of fields) {
       check(!field.hidden, `Generated or hidden column in ${name}`)
-      if (field !== tenant) identifier(field.name)
+      if (field.name !== 'tenant_id') identifier(field.name)
     }
-    // An index may override the column's own collation. Check the comparison used by the gateway.
-    const comparison = all(`EXPLAIN SELECT tenant_id = ? FROM main."${name}"`, 'a').find(r => r.opcode === 'Eq')
-    check(comparison?.p4?.toUpperCase().startsWith('BINARY-'), `${name}.tenant_id requires BINARY collation`)
     for (const index of all("SELECT * FROM pragma_index_list(?, 'main') WHERE \"unique\"", name)) {
       const terms = all("SELECT * FROM pragma_index_xinfo(?, 'main') WHERE key=1", index.name)
       check(terms.some(t => t.name === 'tenant_id' && t.coll.toUpperCase() === 'BINARY'),
@@ -130,12 +134,12 @@ function checkUpdates(db, name, sql, fields, writable) {
   }
 }
 
-function inspectPermissions(db, { read, update }) {
+function inspectPermissions(db, { read, update, scopes }) {
   const tables = {}
   const schema = []
   const lookup = db.prepare(`SELECT sql FROM main.sqlite_schema
     WHERE type='table' AND name = ? AND name IN (SELECT name FROM pragma_table_list WHERE schema='main' AND type='table')`)
-  const fields = db.prepare("SELECT name,pk,hidden FROM pragma_table_xinfo(?, 'main') ORDER BY cid")
+  const fields = db.prepare("SELECT * FROM pragma_table_xinfo(?, 'main') ORDER BY cid")
   for (const name of read) {
     check(typeof name === 'string' && /^[a-z_][a-z0-9_]*$/.test(name)
       && !/^(sqlite_|_cf_|_d1works_|d1_migrations$|__drizzle_migrations$)/.test(name),
@@ -146,7 +150,14 @@ function inspectPermissions(db, { read, update }) {
     check(table, `Expected an ordinary table for read permission: ${name}`)
     const columns = fields.all(name)
     check(!columns.some(c => c.name.toLowerCase() === 'tenant_id'),
-      `Use tenant routing for ${name}. Read permissions expose every row`)
+      `Use tenant routing for ${name}`)
+    for (const column of scopes?.get(name) ?? []) {
+      identifier(column, 'scope')
+      checkScopeColumn(db, name, columns, column)
+      const index = db.prepare(`SELECT 1 FROM pragma_index_list(?, 'main') i, pragma_index_xinfo(i.name, 'main') x
+        WHERE i.partial=0 AND x.seqno=0 AND x.name=? AND x.coll='BINARY' COLLATE NOCASE`).get(name, column)
+      check(index, `${name} requires a non-partial BINARY index starting with ${column}`)
+    }
     if (update?.has(name)) checkUpdates(db, name, table.sql, columns, update.get(name))
     tables[name] = columns.map(c => c.name)
     schema.push(table.sql)

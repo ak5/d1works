@@ -1,8 +1,8 @@
 import { d1works } from 'd1works-gateway'
-import InvoiceReader, { invoices } from './role-rpc.js'
+import InvoiceReader, { account, invoices } from './role-rpc.js'
 
-type Env = { direct: D1Database, rpc: Service<InvoiceReader>, reader: Fetcher, roles: Fetcher }
-const services = ['rpc', 'reader', 'roles'] as const
+type Env = { direct: D1Database, rpc: Service<InvoiceReader>, reader: Fetcher, roles: Fetcher, scoped: Fetcher }
+const services = ['rpc', 'reader', 'roles', 'scoped'] as const
 const paths = ['direct', ...services] as const
 
 export default {
@@ -11,20 +11,23 @@ export default {
     if (url.pathname === '/ready') return new Response(null, { status: 204 })
     const round = Number(url.searchParams.get('round'))
     const samples = []
-    for (const batch of [false, true]) {
-      const workload = batch ? 'batch8' : 'point'
+    for (const workload of ['point', 'batch8', 'aggregate'] as const) {
       for (let i = 0; i < paths.length; i++) {
         const path = paths[(round + i) % paths.length]
         if (url.pathname !== '/' && url.pathname !== '/' + path + '/' + workload) continue
         let calls = 0
-        const db = path === 'direct' || path === 'rpc' ? env.direct : d1works({
-          fetch(input, init) {
-            calls++
-            return env[path].fetch(input, init)
-          },
-        })
+        let db = env.direct
+        if (path !== 'direct' && path !== 'rpc') {
+          const binding: Pick<Fetcher, 'fetch'> = {
+            fetch(input, init) {
+              calls++
+              return env[path].fetch(input, init)
+            },
+          }
+          db = path === 'scoped' ? d1works(binding, { scopeId: account }) : d1works(binding)
+        }
         const start = performance.now()
-        const result = path === 'rpc' ? await env.rpc.read(batch) : await invoices(db, batch)
+        const result = path === 'rpc' ? await env.rpc.read(workload) : await invoices(db, workload, path === 'scoped')
         const ms = performance.now() - start
         if (path === 'rpc') calls++
         samples.push({ path, workload, ms, services: calls, result })

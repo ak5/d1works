@@ -55,6 +55,7 @@ test('D1 binding matches native results, counters, errors, rollback, blobs and s
   withDatabases(async ({ direct, gateway }) => {
     const expected = await exercise(direct)
     assert.deepEqual(await exercise(d1works(gateway)), expected)
+    await assert.rejects(d1works(gateway, { scopeId: 'a' }).prepare('SELECT 1').first(), { code: 'SCOPE_MISMATCH' })
   }))
 
 test('missing and conflicting permissions never grant unrestricted database access', async () => {
@@ -97,6 +98,32 @@ test('tenant scope cannot change or fall back to global, including in a batch', 
   assert.equal(sent.length, 0)
   await own.first()
   assert.equal(sent[0].tenant, 'a')
+})
+
+test('account scope stays fixed across sessions and cannot mix with tenants or other accounts', async () => {
+  const sent = []
+  const gateway = { fetch: async (_, init) => {
+    sent.push(JSON.parse(init.body))
+    return Response.json({ result: 1, bookmark: '001' }, { headers })
+  } }
+  for (const scopeId of [undefined, null, '', 'a:b', 'a b', 42, 'x'.repeat(129)]) {
+    assert.throws(() => d1works(gateway, { scopeId }), /scope/)
+  }
+  assert.throws(() => d1works(gateway, { tenant: 'a', scopeId: 'a' }), /scope/)
+  const options = { scopeId: 'a' }
+  const db = d1works(gateway, options)
+  options.scopeId = 'b'
+  const session = db.withSession()
+  await session.prepare('SELECT 1').first()
+  const token = session.getBookmark()
+  assert.ok(token)
+  for (const other of [d1works(gateway), d1works(gateway, options), d1works(gateway, { tenant: 'scope' })]) {
+    assert.throws(() => other.withSession(token), /bookmark/)
+    await assert.rejects(db.batch([db.prepare('SELECT 1'), other.prepare('SELECT 1')]), /another client/)
+  }
+  await assert.rejects(db.exec('SELECT 1'), /scope/)
+  await db.withSession(token).prepare('SELECT 1').first()
+  assert.deepEqual(sent.map(({ scopeId, session }) => [scopeId, session]), [['a', 'first-unconstrained'], ['a', '001']])
 })
 
 test('bookmarks stay scoped, concurrent responses cannot regress them, failures never retry', async () => {

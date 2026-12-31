@@ -135,7 +135,9 @@ async function verify(cwd, packages, inputs, typed, profile) {
       if (reader || roles) {
         const example = roles ? 'examples/billing' : 'examples/reports'
         cpSync(example + '/migrations', path('migrations'), { recursive: true })
-        write('d1works.json', { ...read(example + '/d1works.json'), name: service, database: database.database_id })
+        const project = read(example + '/d1works.json')
+        if (bench) project.roles.manual = { read: project.roles.support.read }
+        write('d1works.json', { ...project, name: service, database: database.database_id })
       } else {
         const { config } = cli(gateway, 'init', ...(prompts ? ['--migrations', 'prompts/migrations'] : []))
         const project = read(config)
@@ -168,6 +170,12 @@ async function verify(cwd, packages, inputs, typed, profile) {
       workerConfig = generated.config
       deploy(workerConfig)
       if (bench) {
+        // Interleave 64 accounts so one account's 64 invoices are spread across the table.
+        run(wrangler, 'd1', 'execute', 'DB', '--remote', '--command', `
+          WITH RECURSIVE ids(n) AS (VALUES (0) UNION ALL SELECT n+1 FROM ids WHERE n<63)
+          INSERT INTO subscriptions SELECT 'bench_' || n, 'annual' FROM ids;
+          WITH RECURSIVE ids(n) AS (VALUES (0) UNION ALL SELECT n+1 FROM ids WHERE n<4095)
+          INSERT INTO invoices SELECT 10000+n, 'bench_' || (n%64), 100+n, 'open', NULL FROM ids;`)
         write('reader.json', { name: name + '-reader', database: database.database_id,
           migrations: 'migrations', permissions: { read: ['invoices'] } })
         const reader = cli(gateway, 'generate', '--config', 'reader.json')
@@ -178,7 +186,8 @@ async function verify(cwd, packages, inputs, typed, profile) {
         write('caller.json', { ...base, name: name + '-caller', main: 'role-worker.ts',
           d1_databases: [{ ...database, binding: 'direct' }], services: [
             { binding: 'reader', service: reader.name }, { binding: 'rpc', service: name + '-rpc' },
-            { binding: 'roles', service, entrypoint: 'Access', props: { role: 'support' } },
+            { binding: 'roles', service, entrypoint: 'Access', props: { role: 'manual' } },
+            { binding: 'scoped', service, entrypoint: 'Access', props: { role: 'support' } },
           ] })
         deploy('caller.json')
         write('proxy.json', { ...base, services: [{ binding: 'CALLER', service: name + '-caller', remote: true }] })
@@ -230,7 +239,8 @@ async function verify(cwd, packages, inputs, typed, profile) {
     }
     const table = reader ? 'daily_usage' : prompts ? 'inference_runs' : routed ? 'documents' : 'prices'
     const [check] = JSON.parse(run(wrangler, 'd1', 'execute', 'DB', ...location, '--json',
-      '--command', roles ? 'SELECT id, amount_cents, status, paid_at FROM invoices ORDER BY id' : 'SELECT count(*) AS n FROM ' + table))
+      '--command', roles ? 'SELECT id, amount_cents, status, paid_at FROM invoices' + (bench ? ' WHERE id < 10000' : '') + ' ORDER BY id'
+        : 'SELECT count(*) AS n FROM ' + table))
     assert.deepEqual(check.results, roles ? [
       { id: 1042, amount_cents: 12500, status: 'paid', paid_at: 1796126400 },
       { id: 1043, amount_cents: 2800, status: 'open', paid_at: null },
@@ -269,6 +279,7 @@ async function verifyReader(app, gateway, typed) {
   await assert.rejects(db.batch([db.prepare('SELECT unknown_column FROM daily_usage'),
     db.prepare('UPDATE daily_usage SET calls = 0')]), denied)
   await assert.rejects(app.d1works(gateway, { tenant: 'a' }).prepare('SELECT 1').first(), { code: 'SCOPE_MISMATCH' })
+  await assert.rejects(app.d1works(gateway, { scopeId: 'a' }).prepare('SELECT 1').first(), { code: 'SCOPE_MISMATCH' })
   const session = db.withSession('first-primary')
   const [total] = await session.batch([session.prepare('SELECT sum(calls) AS calls FROM daily_usage')])
   assert.deepEqual(total.results, [{ calls: 3 }])
@@ -278,18 +289,31 @@ async function verifyReader(app, gateway, typed) {
 }
 
 async function verifyRoles(app, env, typed, path) {
-  const support = app.d1works(env.GATEWAY)
+  const support = app.d1works(env.GATEWAY, { scopeId: 'atlas' })
+  const other = app.d1works(env.GATEWAY, { scopeId: 'cedar' })
   const billing = app.d1works(env.BILLING)
   const denied = { code: 'PERMISSION_DENIED' }
+  const mismatch = { code: 'SCOPE_MISMATCH' }
   const { default: worker } = await import(pathToFileURL(path('support.ts')))
   const lookup = async () => (await worker.fetch(new Request('https://support/'), { DB: env.GATEWAY })).json()
   assert.equal((await lookup()).status, 'open')
-  await assert.rejects(app.d1works(env.GATEWAY, { tenant: 'a' }).prepare('SELECT 1').first(), { code: 'SCOPE_MISMATCH' })
+  const hidden = await worker.fetch(new Request('https://support/?id=1043'), { DB: env.GATEWAY })
+  assert.equal(hidden.status, 404)
+  assert.equal(await hidden.json(), null)
+  assert.deepEqual(await other.prepare('SELECT id, account_id FROM invoices').raw(), [[1043, 'cedar']])
+  assert.deepEqual(await app.d1works(env.GATEWAY, { scopeId: 'ATLAS' }).prepare('SELECT * FROM invoices').raw(), [])
+  await assert.rejects(app.d1works(env.GATEWAY).prepare('SELECT * FROM invoices').all(), mismatch)
+  await assert.rejects(app.d1works(env.GATEWAY, { tenant: 'a' }).prepare('SELECT 1').first(), mismatch)
+  await assert.rejects(app.d1works(env.BILLING, { scopeId: 'atlas' }).prepare('SELECT 1').first(), mismatch)
   for (const binding of [env.UNASSIGNED, env.UNKNOWN]) {
     await assert.rejects(app.d1works(binding).prepare('SELECT 1').first(), denied)
   }
-  const message = { method: 'first', statements: [{ sql: 'SELECT * FROM payments' }] }
-  for (const [body, code] of [[message, 'PERMISSION_DENIED'], [{ ...message, role: 'billing' }, 'INVALID_REQUEST']]) {
+  const message = { scopeId: 'atlas', method: 'first', statements: [{ sql: 'SELECT * FROM payments' }] }
+  for (const [body, code] of [
+    [message, 'PERMISSION_DENIED'], [{ ...message, role: 'billing' }, 'INVALID_REQUEST'],
+    [{ ...message, tenant: 'atlas' }, 'SCOPE_MISMATCH'],
+    ...[null, '', 'two words', 1].map(scopeId => [{ ...message, scopeId }, 'INVALID_REQUEST']),
+  ]) {
     const response = await env.GATEWAY.fetch('https://gateway.internal/d1', {
       method: 'POST', headers: { 'x-d1works-version': '1', role: 'billing', 'content-type': 'application/json' },
       body: JSON.stringify(body),
@@ -297,6 +321,27 @@ async function verifyRoles(app, env, typed, path) {
     assert.equal(response.status, code === 'PERMISSION_DENIED' ? 403 : 400)
     assert.equal((await response.json()).code, code)
   }
+  const scoped = support.withSession('first-primary')
+  const [totals, joined, combined] = await scoped.batch([
+    scoped.prepare('WITH open AS (SELECT * FROM invoices WHERE status = ?) SELECT count(*) AS n, sum(amount_cents) AS cents FROM open').bind('open'),
+    scoped.prepare('SELECT i.id, s.plan FROM invoices i LEFT JOIN subscriptions s ON s.account_id = ?').bind('cedar'),
+    scoped.prepare(`SELECT id FROM invoices WHERE EXISTS (SELECT 1 FROM subscriptions WHERE plan=?2)
+      UNION ALL SELECT id FROM invoices WHERE id=?1`).bind(1043, 'monthly'),
+  ])
+  assert.deepEqual(totals.results, [{ n: 1, cents: 12500 }])
+  assert.deepEqual(joined.results, [{ id: 1042, plan: null }])
+  assert.deepEqual(combined.results, [])
+  const bookmark = scoped.getBookmark()
+  if (bookmark) {
+    assert.throws(() => other.withSession(bookmark), /bookmark/)
+    assert.equal(await support.withSession(bookmark).prepare('SELECT id FROM invoices').first('id'), 1042)
+  }
+  await assert.rejects(support.batch([support.prepare('SELECT 1'), other.prepare('SELECT 1')]), /another client/)
+  await assert.rejects(support.batch([support.prepare('SELECT unknown_column FROM invoices'),
+    support.prepare('DELETE FROM invoices')]), denied)
+  await assert.rejects(support.prepare('SELECT * FROM main.invoices').all(), denied)
+  await assert.rejects(support.prepare('WITH invoices AS (SELECT 1) SELECT * FROM invoices').all(), denied)
+  await assert.rejects(support.prepare('SELECT ?100 FROM invoices').bind(...Array(100).fill(0)).all(), { code: 'LIMIT_EXCEEDED' })
   await assert.rejects(support.prepare('SELECT * FROM invoices JOIN payments ON invoices.id=payments.invoice_id').all(), denied)
   const update = "UPDATE invoices SET status='paid' WHERE id=1043"
   await assert.rejects(support.withSession().prepare(update).run(), denied)
@@ -307,9 +352,12 @@ async function verifyRoles(app, env, typed, path) {
   await assert.rejects(billing.prepare('UPDATE invoices SET amount_cents=1 WHERE id=1042 RETURNING *').all(), denied)
   assert.equal(await billing.prepare('SELECT status FROM invoices WHERE id=1043').first('status'), 'open')
   if (typed) {
-    const { default: reconcile } = await import(pathToFileURL(path('billing.ts')))
+    const { default: reconcile, invoices } = await import(pathToFileURL(path('billing.ts')))
+    const db = app.drizzle(support)
+    assert.deepEqual(await db.select().from(invoices), [{ id: 1042, status: 'open', paidAt: null }])
+    assert.deepEqual(await db.select().from(invoices).where(app.sql`${invoices.id} = ${1043}`), [])
     const post = async binding => reconcile.fetch(new Request('https://billing/', { method: 'POST' }), { DB: binding })
-    await assert.rejects(post(env.GATEWAY), error => (error.cause ?? error).code === denied.code)
+    await assert.rejects(post(env.GATEWAY), error => (error.cause ?? error).code === mismatch.code)
     const paid = await (await post(env.BILLING)).json()
     assert.equal(paid.updated.paidAt, 1796126400)
     assert.equal((await (await post(env.BILLING)).json()).updated, null)
