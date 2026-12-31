@@ -1,12 +1,100 @@
 # Configure D1Works
 
-The [quickstart](../README.md) uses a static map and an existing D1 database. The CLI runs locally and never creates, migrates or deploys remote resources. Use your authorized Cloudflare account and your normal migration process for live changes.
+Use this guide to connect an app to the private D1Works gateway. The D1Works commands run on your computer. Wrangler can also change resources in your Cloudflare account.
+
+## Try the documents example
+
+Atlas and Birch each have a document with ID `42`. You can test the [workspace filter](../README.md#how-the-workspace-filter-works) on your computer without a Cloudflare account.
+
+### 1. Create a test project
+
+Use Node.js 22.18 or later and pnpm 10. In an empty directory, [install D1Works](../README.md#install). Install Wrangler. Create the configuration and the [sample migration](schema.sql).
+
+```sh
+pnpm add -D wrangler@4.166.0
+pnpm exec d1works init
+```
+
+The `init` command creates `d1works.json` and `migrations/tenant/0001_documents.sql`. Replace the contents of `d1works.json` with this configuration. The example uses a dummy database ID.
+
+```json
+{
+  "name": "documents-gateway",
+  "migrations": "migrations/tenant",
+  "shards": { "SHARD_001": "00000000-0000-4000-8000-000000000001" },
+  "tenants": { "atlas": "SHARD_001", "birch": "SHARD_001" }
+}
+```
+
+### 2. Prepare the gateway and local database
+
+Check the keys in the SQL migration. Generate the private Worker configuration. Apply the migration to local D1. Use `--persist-to .wrangler/state` so the migration and the app use the same local database.
+
+```sh
+pnpm exec d1works check
+pnpm exec d1works generate
+pnpm exec wrangler d1 migrations apply SHARD_001 --local --config .d1works/wrangler.json --persist-to .wrangler/state
+```
+
+### 3. Connect the test app
+
+Create `wrangler.json` in the project directory. The service binding gives the app a private connection to the gateway through `env.GATEWAY`.
+
+```json
+{
+  "name": "documents-demo",
+  "main": "index.js",
+  "compatibility_date": "2026-10-23",
+  "services": [{ "binding": "GATEWAY", "service": "documents-gateway" }]
+}
+```
+
+Create `index.js` in the same directory. **Use this app only for local tests.** It reads both workspaces without checking user permissions.
+
+```js
+import { d1works } from 'd1works'
+
+export default {
+  async fetch(request, env) {
+    const titles = {}
+    for (const [tenant, title] of Object.entries({ atlas: 'Budget', birch: 'Roadmap' })) {
+      const db = d1works(env.GATEWAY, { tenant })
+      await db.prepare('INSERT INTO documents (id, title) VALUES (?, ?) ON CONFLICT (id) DO NOTHING')
+        .bind(42, title).run()
+      titles[tenant] = await db.prepare('SELECT title FROM documents WHERE id = ?')
+        .bind(42).first('title')
+    }
+    return Response.json(titles)
+  },
+}
+```
+
+### 4. Check the result
+
+Start both Workers locally. Open the local URL that Wrangler prints.
+
+```sh
+pnpm exec wrangler dev --local --config wrangler.json --config .d1works/wrangler.json
+```
+
+The app inserts each document once. The same query returns a different title for each workspace.
+
+```json
+{"atlas":"Budget","birch":"Roadmap"}
+```
+
+Press Ctrl+C to stop both Workers.
 
 ## From application migrations to a gateway
 
+In your own Worker project, [install D1Works](../README.md#install). Install Wrangler with `pnpm add -D wrangler@4.166.0`. Choose one starting point.
+
+- For a new project, run `pnpm exec d1works init` to start with the documents migration.
+- If you already have [SQL migrations with workspace keys](#keys-and-visibility), run `pnpm exec d1works init --migrations ./drizzle`. Replace `./drizzle` with your migration directory.
+
+Edit `d1works.json`. Set the Worker name, database IDs and workspace IDs. Then check the migrations and prepare the gateway.
+
 ```sh
-pnpm exec d1works init --migrations ./drizzle
-# Fill in d1works.json with your own Worker name, shard UUIDs and tenant IDs.
 pnpm exec d1works check
 pnpm exec d1works generate
 pnpm exec wrangler deploy --dry-run --config .d1works/wrangler.json
@@ -33,7 +121,9 @@ pnpm exec wrangler deploy --dry-run --config .d1works/wrangler.json
 }
 ```
 
-In this example, two workspaces share a database. The third has exclusive placement by configuration. Keep that binding reserved for the third workspace. The same physical schema and gateway rules apply to all three. Bindings use `SHARD_` and digits. Tenant IDs accept 1–128 ASCII letters, digits, underscores or hyphens.
+In this example, `workspace-a` and `workspace-b` share `SHARD_001`. Only `workspace-c` uses `SHARD_002`. To keep its database separate, reserve `SHARD_002` for that workspace. Use the same tables and keys on both shards.
+
+Start each database binding name with `SHARD_` followed by digits. Use 1–128 ASCII letters, digits, underscores or hyphens for tenant IDs.
 
 The CLI reads either top-level `*.sql` files or `*/migration.sql` folders in [Wrangler migration order](https://developers.cloudflare.com/d1/reference/migrations/). Pick one layout per directory. D1Works supports multiple statements, semicolons in strings and triggers, and Drizzle statement breakpoints. Each file is a migration. Omit explicit transaction commands. Keep each statement within D1's 100 KB limit. Migrations must be able to build the schema from an empty database.
 
@@ -48,6 +138,32 @@ Keep global migrations for users, subscriptions and membership in a separate dir
 - Include SQL emitted by `temporalDDL(table, { tenant: true })` or `materializedView(...).migration` in the migration source. The CLI verifies matching generated tables and triggers before exposing them as read-only. The history table alone may have a shard-wide integer revision key. Views, arbitrary triggers, virtual tables and generated columns are outside this alpha.
 
 A schema with only `PRIMARY KEY(id)` requires an application migration before pooling. D1Works never guesses tenant ownership or alters your live schema. Use explicit row IDs. For identifiers independent of placement, a text key with an application-generated UUID is a simple choice.
+
+### Deploy the gateway
+
+Choose an unused name for the gateway. Set the D1 database ID for each shard. Keep `d1works.json` and `.d1works/` private. Run `check`, `generate` and the Wrangler dry run above before deployment.
+
+**These commands change your Cloudflare account and can incur charges.** For each new, empty database, replace `SHARD_001` with its binding name. For existing databases, use your app’s migration process.
+
+```sh
+pnpm exec wrangler d1 migrations apply SHARD_001 --remote --config .d1works/wrangler.json
+```
+
+Verify the schema on every shard. Then deploy the gateway.
+
+```sh
+pnpm exec wrangler deploy --config .d1works/wrangler.json
+```
+
+Add the service binding to your app’s Wrangler configuration. Use the gateway name from `d1works.json`.
+
+```json
+{
+  "services": [{ "binding": "GATEWAY", "service": "my-app-gateway" }]
+}
+```
+
+Keep the gateway private. In your app, verify the user’s access to the workspace before you [create the D1Works client](../README.md#how-the-workspace-filter-works). Deploy your app with the same D1Works version as the gateway.
 
 ### Moving or adding tenants
 
