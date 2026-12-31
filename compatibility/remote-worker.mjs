@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { drizzle } from 'drizzle-orm/d1'
 import { eq } from 'drizzle-orm'
-import { aggregate, d1works, snapshots } from 'd1works'
+import { aggregate, d1works } from 'd1works-gateway'
+import { snapshots } from 'd1works/snapshots'
 import { asOf } from 'd1works/drizzle'
 import { extensionDDL, hourly, prompts, samples } from './extension-schema.mjs'
 import promptSql from '../examples/prompts/migrations/0001_prompts.sql'
 import { inferenceInputs, pinInference, versions } from '../examples/prompts/index.mjs'
 import { applyMigrations, manifest } from '../cli/migrate.mjs'
-import globalSql from '../cli/global.sql'
-import schema from '../cli/schema.sql'
+import globalSql from '../gateway/cli/global.sql'
+import schema from '../gateway/cli/schema.sql'
 import { measure, registryControl, seed } from './benchmark-worker.mjs'
 
 const rows = 64

@@ -97,7 +97,7 @@ Each interval includes its start and excludes its end. A null end means the inte
 ## Migrations and retention
 
 - Give each row one immutable key. To restore an earlier version, write its values back to the live table.
-- On [shared shards](../../cli/README.md), use `PRIMARY KEY (tenant_id, id)` in SQL. Omit `tenant_id` from the Drizzle table for queries. Add `temporalDDL(prompts, { tenant: true })` to each shard’s migration. Run `d1works generate` to discover the read-only history table. Tenants on the same shard share a revision sequence.
+- On [shared shards](../../gateway/README.md), use `PRIMARY KEY (tenant_id, id)` in SQL. Omit `tenant_id` from the Drizzle table for queries. Add `temporalDDL(prompts, { tenant: true })` to each shard’s migration. Run `d1works-gateway generate` to discover the read-only history table. Tenants on the same shard share a revision sequence.
 - If you rebuild a table, migrate its history columns and recreate its triggers before resuming writes.
 - Avoid SQLite `REPLACE` because it can delete a conflicting row without firing delete triggers. Use an update or an upsert.
 - Prefer the live table for current reads. A snapshot without a filter can read the entire history.

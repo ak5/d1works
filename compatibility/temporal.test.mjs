@@ -3,7 +3,7 @@ import test from 'node:test'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { integer, text } from 'drizzle-orm/sqlite-core'
-import { d1works } from 'd1works'
+import { d1works } from 'd1works-gateway'
 import { asOf, history, temporalDDL, temporalTable, validAt } from 'd1works/drizzle'
 import { withDatabases } from './fixture.mjs'
 

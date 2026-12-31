@@ -1,5 +1,5 @@
 import js from './js.mjs'
-import wasm from '../rust/bench-build/index.js'
+import wasm from '../gateway/rust/bench-build/index.js'
 
 export default {
   async fetch(req, env, ctx) {

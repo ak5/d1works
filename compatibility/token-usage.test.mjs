@@ -7,7 +7,7 @@ import { history } from 'd1works/temporal'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { applyMigrations, manifest } from '../cli/migrate.mjs'
 import {
-  calls, compareRevisions, install, promptForCall, prompts, usageByHour,
+  calls, compareRevisions, install, promptForCall, prompts, tokens,
 } from '../examples/token-usage/queries.ts'
 
 test('trace a rise in input tokens to the prompt revisions used during a rollout', async t => {
@@ -41,7 +41,15 @@ test('trace a rise in input tokens to the prompt revisions used during a rollout
   })
   for (let i = 0; i < rows.length; i += 20) await db.insert(calls).values(rows.slice(i, i + 20))
 
-  const hours = await usageByHour(DB, promptId, start, start + 7200)
+  const hourly = () => db.all(tokens.read(promptId, start, start + 7200, { interval: '1 hour' }))
+  const hours = await hourly()
+  const detail = await db.all(tokens.read(promptId, start + 4200, start + 4800))
+  const daily = await db.all(tokens.read(promptId, start, start + 7200, { interval: '1 day' }))
+  assert.deepEqual(daily, [{ bucket: start - 9 * 3600, count: 240, sum: 324000, avg: 1350 }])
+  assert.deepEqual(detail, [
+    { bucket: start + 4200, count: 10, sum: 11400, avg: 1140 },
+    { bucket: start + 4500, count: 10, sum: 18600, avg: 1860 },
+  ])
   const split = await compareRevisions(DB, promptId, start + 4200, start + 4800)
   assert.deepEqual(hours, [
     { bucket: start, count: 120, sum: 108000, avg: 900 },
@@ -64,11 +72,12 @@ test('trace a rise in input tokens to the prompt revisions used during a rollout
   // A provider can redeliver a usage event or correct the original count.
   await db.insert(calls).values(rows[0]).onConflictDoNothing()
   await db.update(calls).set({ inputTokens: rows[0].inputTokens + 120 }).where(eq(calls.id, rows[0].id))
-  const corrected = await usageByHour(DB, promptId, start, start + 7200)
+  const corrected = await hourly()
   assert.deepEqual(corrected, [{ bucket: start, count: 120, sum: 108120, avg: 901 }, hours[1]])
 
   const utc = ({ bucket, ...values }) => ({ utc: new Date(bucket * 1000).toISOString().slice(11, 16), ...values })
   console.table(hours.map(utc))
+  console.table(detail.map(utc))
   console.table(split.map(utc))
   console.table(originals.map(({ revision, embeddingId }) => ({ revision, embeddingId })))
 })

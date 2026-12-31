@@ -13,7 +13,15 @@ import { timeBucket } from 'd1works/timeseries'
 import { cli } from '../cli/index.mjs'
 import { compileQuery, declarations } from '../cli/dialect.mjs'
 
-const remote = process.argv[2] === '--remote'
+const remote = process.argv.includes('--remote')
+
+test('direct CLI accepts only compiler commands and module configs', async () => {
+  assert.match((await cli(['--help'])).usage, /^d1works /)
+  await assert.rejects(cli(['init']), /Expected d1works check/)
+  await assert.rejects(cli(['check', '--config', 'd1works.json']), /d1works\.config\.ts/)
+  await assert.rejects(cli(['generate', '--global']), /Unknown option/)
+  await assert.rejects(cli(['check', '--into', '0001.sql']), /Expected d1works check/)
+})
 
 function project(t, typed = false) {
   const root = join(import.meta.dirname, '../tmp')
@@ -48,7 +56,7 @@ const raw = `export default { migrations: 'migrations', sql: 'extensions.sql',
 test(`compile TypeScript and SQL, then run the migration on ${remote ? 'hosted' : 'local'} D1`, async t => {
   const { path, write, config, run, load } = project(t, true)
   write('migrations/0001_app.sql', schema)
-  write('extensions.sql', report)
+  write('extensions.sql', report + report.replace('hourly', 'five_minutes').replace('1 hour', '5 minutes'))
   write(config, `
     import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
     import { temporal } from 'd1works/temporal'
@@ -62,13 +70,16 @@ test(`compile TypeScript and SQL, then run the migration on ${remote ? 'hosted' 
       startedAt: integer('started_at').notNull(), tokens: integer().notNull()
     })
     export const pending = materializedView('pending', {
-      series: usage.model, timestamp: usage.startedAt, value: usage.tokens, mode: 'deferred'
+      series: usage.model, timestamp: usage.startedAt, value: usage.tokens, mode: 'deferred', interval: '5 minutes'
     })
     export default { migrations: 'migrations', extensions: [policies, pending],
       sql: 'extensions.sql', queries: { dir: 'queries', out: 'compiled.ts' } }
   `)
   write('queries/usage.sql', "SELECT time_bucket('5 minutes', u.started_at) AS t, sum(tokens) AS n FROM usage AS u GROUP BY t ORDER BY t")
   write('queries/report.sql', 'SELECT * FROM hourly ORDER BY bucket')
+  write('queries/daily.sql', `SELECT time_bucket('1 day', bucket) AS day,
+    sum(calls) AS calls, sum(total) AS tokens, sum(total)*1.0/sum(calls) AS average
+    FROM five_minutes WHERE model = ? GROUP BY 1 ORDER BY 1`)
   write('queries/policy.sql', `SELECT p.id, p.active FROM policies
     FOR SYSTEM_TIME AS OF ? FOR VALID_TIME AS OF ? AS p WHERE p.id = ?`)
   await assert.rejects(run('check'), /generate/)
@@ -81,10 +92,14 @@ test(`compile TypeScript and SQL, then run the migration on ${remote ? 'hosted' 
     import { usage } from './d1works.config.ts'
     import { materializedView } from 'd1works/materialized'
     export default { migrations: 'migrations', extensions: [
-      materializedView('pending', { series: usage.model, timestamp: usage.startedAt, value: usage.id, mode: 'deferred' })
+      materializedView('pending', { series: usage.model, timestamp: usage.startedAt, value: usage.id, mode: 'deferred', interval: 300 })
     ] }
   `)
   await assert.rejects(cli(['check', '--config', path('changed.ts')]), /changed pending_UPDATE/)
+  write('extensions.sql', report.replace('1 hour', '2 hours'))
+  for (const command of ['check', 'generate']) await assert.rejects(run(command), /new view name/)
+  write('extensions.sql', report + report.replace('hourly', 'five_minutes').replace('1 hour', '300 seconds'))
+  assert.equal((await run('check')).statements, 0)
 
   const features = await load(config)
   const { queries } = await load('compiled.ts')
@@ -112,6 +127,10 @@ test(`compile TypeScript and SQL, then run the migration on ${remote ? 'hosted' 
     const proxy = await getPlatformProxy({ configPath, remoteBindings: remote, persist: { path: path('state/v3') } })
     try {
       await verify(proxy.env.DB, features, queries)
+      if (process.argv.includes('--bench')) {
+        const { benchmark } = await import('./rollup-bench.mjs')
+        await benchmark(proxy.env.DB, remote)
+      }
     } finally {
       await proxy.dispose()
     }
@@ -178,6 +197,29 @@ async function verify(DB, { policies, usage, pending }, queries) {
   assert.equal(await pending.refreshPending(DB), 2)
   assert.deepEqual(await read(), expected.slice(1))
   assert.equal((await rows(queries.report)).length, 1)
+
+  // Two calls in a clean bucket and one in a dirty bucket must carry different weights.
+  await DB.prepare("INSERT INTO usage VALUES(4,'text',300,60),(5,'text',86400,700)").run()
+  const daily = () => db.all(pending.read('text', 0, 86401, { interval: '1 day' }))
+  const days = [{ bucket: 0, count: 3, sum: 300, avg: 100 }, { bucket: 86400, count: 1, sum: 700, avg: 700 }]
+  assert.deepEqual(await daily(), days)
+  assert.deepEqual(await rows(queries.daily, 'text'), [
+    { day: 0, calls: 3, tokens: 300, average: 100 }, { day: 86400, calls: 1, tokens: 700, average: 700 },
+  ])
+  assert.deepEqual(await db.all(pending.read('text', 61, 301, { interval: '1 hour' })),
+    [{ bucket: 0, count: 2, sum: 100, avg: 50 }])
+  await assert.rejects(pending.refresh(DB, 'text', 301), /boundary/)
+  await pending.refresh(DB, 'text', 300)
+  assert.equal(await pending.refreshPending(DB), 1)
+  assert.deepEqual(await daily(), days)
+  await DB.prepare("UPDATE usage SET model='audio', started_at=-1 WHERE id=4").run()
+  await DB.prepare('DELETE FROM usage WHERE id=5').run()
+  assert.deepEqual(await db.all(pending.read('audio', -300, 0, { interval: '1 hour' })),
+    [{ bucket: -3600, count: 1, sum: 60, avg: 60 }])
+  assert.deepEqual(await daily(), expected.slice(1))
+  assert.equal(await pending.refreshPending(DB), 3)
+  assert.deepEqual(await daily(), expected.slice(1))
+  assert.deepEqual(await rows(queries.daily, 'text'), [{ day: 0, calls: 2, tokens: 240, average: 120 }])
 }
 
 test('SQL-only declarations preserve parameter positions and detect trigger loss on table rebuild', async t => {
@@ -271,7 +313,8 @@ test('reject ambiguous grouping, incompatible columns and D1 overflows before wr
 
 test('unsupported SQL fails at compile time instead of changing the result', () => {
   for (const sql of [
-    report.replace('1 hour', '2 hours'), report.replace('sum(tokens)', 'sum(DISTINCT tokens)'),
+    report.replace('1 hour', '0 minutes'), report.replace('1 hour', '1 month'),
+    report.replace('sum(tokens)', 'sum(DISTINCT tokens)'),
     report.replace('FROM usage', 'FROM usage WHERE tokens > 0'), report.replace('FROM usage', 'FROM usage JOIN other ON 1'),
     report.replace('GROUP BY model, bucket', 'GROUP BY bucket, model'),
     report.replace('avg(tokens)', 'avg(id)'), report.replace('count(*)', 'max(tokens)'),

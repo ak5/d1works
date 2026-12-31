@@ -1,5 +1,5 @@
 import { parseStmt, tokenize, tokenName } from 'sqlite3-parser'
-import { bucketSeconds } from '../dist/integrations/duration.js'
+import { bucketSeconds, bucketSQL } from '../dist/integrations/duration.js'
 import { quote } from '../dist/integrations/temporal-ddl.js'
 
 function tokens(sql) {
@@ -24,7 +24,7 @@ function identifier(word) {
   return name
 }
 
-const expectedView = 'Expected one hourly view: SELECT series, time_bucket(\'1 hour\', ts) AS bucket, count(*) AS n, sum(value) AS total FROM source GROUP BY 1, 2'
+const expectedView = 'Expected one fixed interval: SELECT series, time_bucket(\'5 minutes\', ts) AS bucket, count(*) AS n, sum(value) AS total FROM source GROUP BY 1, 2'
 
 function viewSpec(statement) {
   // Removing MATERIALIZED leaves a normal SQLite view. Check the entire
@@ -40,7 +40,7 @@ function viewSpec(statement) {
   const [key, time, ...metrics] = body.columns
   const fn = time.expr
   if (key.expr?.type !== 'Id' || fn?.type !== 'FunctionCallExpr' || fn.name.name.toLowerCase() !== 'time_bucket' ||
-      fn.args?.length !== 2 || fn.args[0].type !== 'StringLiteral' || bucketSeconds(fn.args[0].value) !== 3600 ||
+      fn.args?.length !== 2 || fn.args[0].type !== 'StringLiteral' ||
       fn.args[1].type !== 'Id' || fn.distinctness || fn.filterOver || fn.orderBy) throw new Error(expectedView)
   const series = key.expr.name
   const labels = [key.alias?.name.text ?? series, time.alias?.name.text]
@@ -69,7 +69,7 @@ function viewSpec(statement) {
   const selection = fields.map((expr, i) => `${expr} AS ${quote(labels[i])}`).join(', ')
   return {
     kind: 'rollup', source: table.tblName.objName.text, name, series,
-    timestamp: fn.args[1].name, value, mode: 'immediate',
+    timestamp: fn.args[1].name, interval: bucketSeconds(fn.args[0].value), value, mode: 'immediate',
     groupAliases: body.groupBy.flatMap((expr, i) => expr.type === 'Id' && (i === 1 || expr.name !== series) ? [expr.name] : []),
     projection: `CREATE VIEW ${quote(view)} AS SELECT ${selection} FROM ${quote(name)}`,
   }
@@ -152,7 +152,7 @@ export function compileQuery(source, histories) {
         field += '.' + quote(identifier(words[j++]))
       }
       if (words[j] !== ')') throw new Error('Expected one time_bucket timestamp column')
-      out.push(`(${field} - ((${field} % ${n} + ${n}) % ${n}))`)
+      out.push(bucketSQL(field, n))
       i = j
     } else if ((is(i - 1, 'FROM') || is(i - 1, 'JOIN')) && is(i + 1, 'FOR')) {
       const name = identifier(words[i])

@@ -6,7 +6,7 @@ Your Worker sends the resulting SQL to `env.DB`. You can use the standard Drizzl
 
 On a shared database, a summary combines all rows with the same series key. Use a distinct key for each tenant’s series and authorize reads in your app. [Choosing a shard](../README.md#sharding-across-d1-databases) does not filter rows.
 
-Start with the [GitHub archive](../README.md#install). The examples use [the model call schema](../examples/token-usage/schema.sql) as `migrations/0001_calls.sql`. Use one of the following setups.
+For configurable intervals, [build from this checkout](../CONTRIBUTING.md#direct-d1-checks). The examples use [the model call schema](../examples/token-usage/schema.sql) as `migrations/0001_calls.sql`. Use one of the following setups.
 
 ## Drizzle
 
@@ -19,10 +19,11 @@ import { materializedView } from 'd1works/materialized'
 import { prompts, calls } from './schema.ts'
 
 export const revisions = temporal(prompts)
-export const hourly = materializedView('hourly_tokens', {
+export const tokens = materializedView('tokens_5m', {
   series: calls.promptId,
   timestamp: calls.startedAt,
   value: calls.inputTokens,
+  interval: '5 minutes',
   mode: 'deferred',
 })
 ```
@@ -30,29 +31,37 @@ export const hourly = materializedView('hourly_tokens', {
 ```ts
 // d1works.config.ts
 import type { D1WorksConfig } from 'd1works'
-import { revisions, hourly } from './features.ts'
+import { revisions, tokens } from './features.ts'
 
 export default {
   migrations: './migrations',
-  extensions: [revisions, hourly],
+  extensions: [revisions, tokens],
 } satisfies D1WorksConfig
 ```
 
 Node loads the config at build time. Use explicit file extensions and TypeScript that Node can strip. Keep Worker bindings and request handling out of the config.
 
-After you [apply the migration](#generate-and-apply), use `asOf(revisions, reportDate)` in a Drizzle `from` clause. Read the report with `db.all(hourly.read(promptId, from, to))`. Use Unix seconds for the report range. D1Works includes the start and excludes the end.
+After you [apply the migration](#generate-and-apply), use `asOf(revisions, reportDate)` in a Drizzle `from` clause. Use Unix seconds for the report range. D1Works includes the start and excludes the end.
+
+```ts
+const detail = await db.all(tokens.read(promptId, from, to))
+const hours = await db.all(tokens.read(promptId, from, to, { interval: '1 hour' }))
+const days = await db.all(tokens.read(promptId, from, to, { interval: '1 day' }))
+```
+
+The stored interval defaults to one hour. Each report interval must be a whole multiple of the stored interval.
 
 For deferred views, you can call `refreshPending` from your app’s scheduled handler. Configure the [Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/) in your Worker project.
 
 ```ts
 export default {
   async scheduled(_event: ScheduledController, env: Env) {
-    await hourly.refreshPending(env.DB, 12)
+    await tokens.refreshPending(env.DB, 12)
   },
 }
 ```
 
-One call selects up to 12 pending pairs of series and hour, oldest first. If any are pending, a single D1 batch rebuilds them. The function returns the number selected. If the handler falls behind, `read` computes pending hours from the source rows. Both modes use triggers. [Compare their cost](../integrations/drizzle/timeseries.md#what-does-it-cost).
+One call selects up to 12 pending buckets across all series, oldest first. A single D1 batch rebuilds the selected buckets. The function returns the number selected. If the handler falls behind, `read` computes pending buckets from the source rows. Both modes use triggers. [Compare their cost](../integrations/drizzle/timeseries.md#what-does-it-cost).
 
 ## Plain SQL
 
@@ -72,14 +81,14 @@ Keep the declarations outside the migration directory. D1Works translates them b
 -- extensions.sql
 ALTER TABLE prompts ADD SYSTEM VERSIONING;
 
-CREATE MATERIALIZED VIEW tokens_by_hour AS
-SELECT prompt_id, time_bucket('1 hour', started_at) AS bucket,
+CREATE MATERIALIZED VIEW tokens_5m AS
+SELECT prompt_id, time_bucket('5 minutes', started_at) AS bucket,
        count(*) AS calls, sum(input_tokens) AS tokens, avg(input_tokens) AS average
 FROM model_calls
 GROUP BY prompt_id, bucket;
 ```
 
-You can query `tokens_by_hour` directly. Its triggers maintain the summary in the same write as the source row. The SQL declaration supports one source table, one non-null text series, one hourly bucket and one non-null integer measurement. Use `sum` or `avg` on that measurement. You can also select `count(*)`. Name the bucket and each aggregate. For deferred updates, use the Drizzle setup.
+You can query `tokens_5m` directly. Its triggers maintain the summary in the same write as the source row. The SQL declaration supports one source table, one non-null text series, one fixed interval and one non-null integer measurement. Use `sum` or `avg` on that measurement. You can also select `count(*)`. Name the bucket and each aggregate. For deferred updates, use the Drizzle setup.
 
 Put one `SELECT` in each query file. The filename becomes the exported query name. Use positional `?` or `?NNN` parameters.
 
@@ -92,11 +101,15 @@ WHERE id = ?;
 
 ```sql
 -- queries/usage.sql
-SELECT time_bucket('5 minutes', started_at) AS bucket, sum(input_tokens) AS tokens
-FROM model_calls
-WHERE prompt_id = ? AND started_at >= ? AND started_at < ?
-GROUP BY bucket ORDER BY bucket;
+SELECT time_bucket('1 hour', bucket) AS hour,
+       sum(calls) AS requests, sum(tokens) AS total,
+       sum(tokens) * 1.0 / sum(calls) AS tokens_per_call
+FROM tokens_5m
+WHERE prompt_id = ? AND bucket >= ? AND bucket < ?
+GROUP BY 1 ORDER BY 1;
 ```
+
+This query combines whole five-minute buckets. Use a report interval that is a multiple of five minutes. Align both range limits to five-minute boundaries. For partial buckets, query the source rows or use the Drizzle `read` helper. Divide the total by the number of calls to give each call the same weight.
 
 After you [apply the migration](#generate-and-apply), import the generated strings in your Worker.
 
@@ -120,6 +133,8 @@ Declare history on `policies` first. The validity interval includes its start an
 `time_bucket` takes Unix **seconds**. It accepts positive whole seconds, minutes, hours or days, such as `'5 minutes'`. It rounds down to a fixed interval relative to the Unix epoch. It does not fill gaps.
 
 ## Generate and apply
+
+To change the stored interval, use a new view name. The compiler rejects an interval change under the same name. The new migration builds summaries from the original rows. D1 continues to update both views until you remove the old triggers and tables in a separate migration. Switch all readers first.
 
 1. Apply your usual schema changes to the app’s migration files. Use either numbered SQL files or numbered directories with a `migration.sql` file.
 2. Run `pnpm exec d1works generate`. Review the new migration and any generated query file. If you already used `temporalDDL` or `view.migration` for the same tables, include that SQL in the existing migration history. Do not run a second installation.

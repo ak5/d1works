@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { text } from 'drizzle-orm/sqlite-core'
 import { temporalDDL, temporalTable } from 'd1works/drizzle'
-import { discover, inspect } from '../cli/schema.mjs'
+import { discover, inspect } from '../gateway/cli/schema.mjs'
 
 const base = 'CREATE TABLE prompts(tenant_id TEXT NOT NULL, id TEXT NOT NULL, content TEXT, PRIMARY KEY(tenant_id,id));'
 

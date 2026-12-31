@@ -1,0 +1,285 @@
+{
+  "engine": "Hosted D1",
+  "rounds": 7,
+  "results": [
+    {
+      "events": 144,
+      "views": 0,
+      "bytesAdded": 8192,
+      "ingestReads": 145,
+      "ingestWrites": 288,
+      "ingestSqlMs": 0.2338,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 144,
+          "reads": 288,
+          "medianSqlMs": 0.4018,
+          "medianBindingMs": 55.945
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 288,
+          "medianSqlMs": 0.2824,
+          "medianBindingMs": 61.7883
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 288,
+          "medianSqlMs": 0.2845,
+          "medianBindingMs": 55.9356
+        }
+      ]
+    },
+    {
+      "events": 144,
+      "views": 1,
+      "bytesAdded": 16384,
+      "ingestReads": 289,
+      "ingestWrites": 432,
+      "ingestSqlMs": 0.2632,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 144,
+          "reads": 144,
+          "medianSqlMs": 0.2453,
+          "medianBindingMs": 57.5967
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 288,
+          "medianSqlMs": 0.2995,
+          "medianBindingMs": 57.531
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 288,
+          "medianSqlMs": 0.2554,
+          "medianBindingMs": 62.4912
+        }
+      ]
+    },
+    {
+      "events": 144,
+      "views": 3,
+      "bytesAdded": 24576,
+      "ingestReads": 289,
+      "ingestWrites": 720,
+      "ingestSqlMs": 0.5191,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 144,
+          "reads": 144,
+          "medianSqlMs": 0.2605,
+          "medianBindingMs": 58.7905
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 24,
+          "medianSqlMs": 0.158,
+          "medianBindingMs": 56.1287
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 1,
+          "medianSqlMs": 0.1206,
+          "medianBindingMs": 57.6773
+        }
+      ]
+    },
+    {
+      "events": 1440,
+      "views": 0,
+      "bytesAdded": 49152,
+      "ingestReads": 1441,
+      "ingestWrites": 2880,
+      "ingestSqlMs": 0.9511,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 288,
+          "reads": 2880,
+          "medianSqlMs": 1.4217,
+          "medianBindingMs": 66.7395
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 2880,
+          "medianSqlMs": 1.0684,
+          "medianBindingMs": 63.6221
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 2880,
+          "medianSqlMs": 1.046,
+          "medianBindingMs": 65.41
+        }
+      ]
+    },
+    {
+      "events": 1440,
+      "views": 1,
+      "bytesAdded": 65536,
+      "ingestReads": 2881,
+      "ingestWrites": 4320,
+      "ingestSqlMs": 2.1747,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 288,
+          "reads": 288,
+          "medianSqlMs": 0.3019,
+          "medianBindingMs": 63.9912
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 576,
+          "medianSqlMs": 0.3719,
+          "medianBindingMs": 58.251
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 576,
+          "medianSqlMs": 0.3132,
+          "medianBindingMs": 57.5385
+        }
+      ]
+    },
+    {
+      "events": 1440,
+      "views": 3,
+      "bytesAdded": 73728,
+      "ingestReads": 2881,
+      "ingestWrites": 7200,
+      "ingestSqlMs": 3.1605,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 288,
+          "reads": 288,
+          "medianSqlMs": 0.3252,
+          "medianBindingMs": 59.8226
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 24,
+          "medianSqlMs": 0.1477,
+          "medianBindingMs": 56.3957
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 1,
+          "medianSqlMs": 0.1109,
+          "medianBindingMs": 58.0014
+        }
+      ]
+    },
+    {
+      "events": 4320,
+      "views": 0,
+      "bytesAdded": 131072,
+      "ingestReads": 4321,
+      "ingestWrites": 8640,
+      "ingestSqlMs": 2.2208,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 288,
+          "reads": 8640,
+          "medianSqlMs": 2.8297,
+          "medianBindingMs": 67.2738
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 8640,
+          "medianSqlMs": 2.6233,
+          "medianBindingMs": 60.064
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 8640,
+          "medianSqlMs": 2.8074,
+          "medianBindingMs": 60.0155
+        }
+      ]
+    },
+    {
+      "events": 4320,
+      "views": 1,
+      "bytesAdded": 147456,
+      "ingestReads": 8641,
+      "ingestWrites": 12960,
+      "ingestSqlMs": 5.3493,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 288,
+          "reads": 288,
+          "medianSqlMs": 0.3499,
+          "medianBindingMs": 59.1585
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 576,
+          "medianSqlMs": 0.3501,
+          "medianBindingMs": 68.699
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 576,
+          "medianSqlMs": 0.3225,
+          "medianBindingMs": 65.4609
+        }
+      ]
+    },
+    {
+      "events": 4320,
+      "views": 3,
+      "bytesAdded": 155648,
+      "ingestReads": 8641,
+      "ingestWrites": 21600,
+      "ingestSqlMs": 9.1145,
+      "reports": [
+        {
+          "interval": 300,
+          "rows": 288,
+          "reads": 288,
+          "medianSqlMs": 0.3015,
+          "medianBindingMs": 61.6976
+        },
+        {
+          "interval": 3600,
+          "rows": 24,
+          "reads": 24,
+          "medianSqlMs": 0.1527,
+          "medianBindingMs": 56.5334
+        },
+        {
+          "interval": 86400,
+          "rows": 1,
+          "reads": 1,
+          "medianSqlMs": 0.1208,
+          "medianBindingMs": 57.7563
+        }
+      ]
+    }
+  ]
+}

@@ -41,7 +41,7 @@
       "writes": 0,
       "bytes": 73728,
       "returned": 1,
-      "sqlMs": 1
+      "sqlMs": 0
     },
     {
       "workload": "historical point",
@@ -49,7 +49,7 @@
       "writes": 0,
       "bytes": 73728,
       "returned": 1,
-      "sqlMs": 1
+      "sqlMs": 0
     },
     {
       "workload": "historical table",
@@ -101,7 +101,7 @@
     },
     {
       "workload": "immediate day",
-      "reads": 49,
+      "reads": 24,
       "writes": 0,
       "bytes": 126976,
       "returned": 24,
@@ -129,7 +129,7 @@
       "writes": 0,
       "bytes": 131072,
       "returned": 24,
-      "sqlMs": 0
+      "sqlMs": 1
     },
     {
       "workload": "refresh 24 hours",

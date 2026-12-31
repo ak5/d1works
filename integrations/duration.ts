@@ -10,3 +10,8 @@ export function bucketSeconds(value: Duration) {
   }
   return seconds
 }
+
+// SQLite uses signed remainders. Map -1 to the bucket before the Unix epoch.
+export function bucketSQL(field: string, seconds: number) {
+  return `(${field} - ((${field} % ${seconds} + ${seconds}) % ${seconds}))`
+}

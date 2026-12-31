@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { d1works } from 'd1works'
+import { d1works } from 'd1works-gateway'
 import { drizzle } from 'drizzle-orm/d1'
 
 // Use one client per serial lane so concurrent operations never share counters.

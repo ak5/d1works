@@ -6,11 +6,11 @@
 
 [![Build and tests on main][checks-badge]][checks] [![Latest GitHub release][release-badge]][release] [![Cloudflare D1][d1-badge]][d1] [![Supported Drizzle version][drizzle-badge]][drizzle] [![MIT license][license-badge]][license]
 
-[Install](#install) · [Examples](#materialized-views) · [Benchmarks](#benchmarks) · [Contribute](CONTRIBUTING.md)
+[Install](#install) · [Gateway](gateway/README.md) · [Examples](#materialized-views) · [Benchmarks](#benchmarks) · [Contribute](CONTRIBUTING.md)
 
 </div>
 
-D1Works adds hourly summaries, time buckets and row history to Cloudflare D1. You can also choose a database for each request. Your Worker calls D1 directly, with plain SQL or the standard Drizzle driver.
+D1Works adds materialized views, time buckets and row history to Cloudflare D1. You can also choose a database for each request. Your Worker calls D1 directly, with plain SQL or the standard Drizzle driver.
 
 Import one feature at a time. The optional [SQL compiler](cli/direct.md) turns declarations and queries into ordinary SQLite SQL before deployment. D1 runs the triggers when the data changes.
 
@@ -26,11 +26,24 @@ Import one feature at a time. The optional [SQL compiler](cli/direct.md) turns d
 
 ## Install
 
-Install the [GitHub prerelease](https://github.com/ak5/d1works/releases/tag/v0.1.0-alpha.2) in your Worker project. The CLI requires Node.js 22.18 or later.
+Choose the package that fits your app. You can use either one alone or install both.
+
+| Package | Use it when | CLI and configuration |
+| --- | --- | --- |
+| **D1Works** (`d1works`) | Your Worker uses its own D1 bindings. You need summaries, history, time buckets or shard selection. | `d1works` reads `d1works.config.ts` or `.mjs`. |
+| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Your app selects a tenant once. A private Worker chooses the database and adds tenant filters. | `d1works-gateway` reads `d1works.json`. |
+
+The split packages are available from this checkout. The [published alpha.2 archive](https://github.com/ak5/d1works/tree/v0.1.0-alpha.2#install) has its own instructions. Use Node.js 22.18 or later for the CLIs.
+
+To build D1Works, run these commands at the repository root. You do not need Rust or a Gateway deployment.
 
 ```sh
-pnpm add https://github.com/ak5/d1works/releases/download/v0.1.0-alpha.2/d1works-0.1.0-alpha.2.tgz
+nice -n 10 pnpm install --frozen-lockfile
+nice -n 10 pnpm build
+nice -n 10 pnpm pack:core
 ```
+
+In your Worker project, run `pnpm add /path/to/d1works-0.1.0-alpha.3.tgz` with the archive path printed by `pack:core`.
 
 For plain SQL, use the [compiler](cli/direct.md#plain-sql) and `env.DB.prepare()`. For Drizzle, run `pnpm add drizzle-orm@0.45.4` and keep using `drizzle(env.DB)`.
 
@@ -42,7 +55,7 @@ For plain SQL, use the [compiler](cli/direct.md#plain-sql) and `env.DB.prepare()
 | `d1works/sharding` | `sharding` | No |
 | `d1works/snapshots` | [`snapshots` for KV](integrations/drizzle/timeseries.md#publish-a-disposable-snapshot) | No |
 
-The archive includes the compiler and an optional [prebuilt gateway](cli/README.md). Neither runs in your application Worker. The [bundle tests](compatibility/core-modules.test.mjs) check that each import includes only the feature you select and its dependencies.
+The compiler runs at build time. Only your selected helpers run in the application Worker. The [bundle tests](compatibility/core-modules.test.mjs) check that each import includes only the feature you select and its dependencies.
 
 ## Materialized views
 
@@ -57,38 +70,43 @@ A support tool drafts replies to customer tickets. Its dashboard shows the numbe
 
 The number of calls stayed the same. Each call used twice as many tokens on average.
 
-This [local example](integrations/drizzle/timeseries.md#run-the-example) uses 240 simulated calls. A materialized view stores hourly counts and sums for each prompt. The dashboard reads the summaries each time it refreshes.
+This [local example](integrations/drizzle/timeseries.md#run-the-example) uses 240 simulated calls. D1 stores a count and a sum for each prompt every five minutes. The dashboard combines these summaries to show hourly or daily totals.
 
 The first three examples use the same [Drizzle tables](examples/token-usage/queries.ts). [Run the migration](integrations/drizzle/timeseries.md#set-up-your-worker) once to create the history and summary tables.
 
 ```ts
 import { drizzle } from 'drizzle-orm/d1'
-import { materializedView, type HourlyAggregate } from 'd1works/materialized'
+import { materializedView, type BucketAggregate } from 'd1works/materialized'
 import { calls } from './queries'
 
-const hourlyTokens = materializedView('hourly_tokens', {
+const tokens = materializedView('tokens_5m', {
   series: calls.promptId,
   timestamp: calls.startedAt,
   value: calls.inputTokens,
+  interval: '5 minutes',
   mode: 'immediate',
 })
 
 const db = drizzle(env.DB)
 const start = Date.parse('2026-12-01T09:00:00Z') / 1000
-const hours = await db.all<HourlyAggregate>(
-  hourlyTokens.read('draft-reply', start, start + 7200),
+const hours = await db.all<BucketAggregate>(
+  tokens.read('draft-reply', start, start + 7200, { interval: '1 hour' }),
+)
+const rollout = Date.parse('2026-12-01T10:10:00Z') / 1000
+const detail = await db.all<BucketAggregate>(
+  tokens.read('draft-reply', rollout, rollout + 600),
 )
 ```
 
-If a provider corrects a token count, update the original call. A trigger adjusts the total for that hour.
+The five-minute report shows where usage increased. The average rose from 1,140 tokens per call at 10:10 to 1,860 at 10:15. Both reports use the same view.
 
-The alpha supports hourly counts, sums and averages per series. You can [defer updates](integrations/drizzle/timeseries.md#update-modes) to reduce writes.
+If a provider corrects a token count, update the original call. A trigger adjusts the affected summary. You can [defer updates](integrations/drizzle/timeseries.md#update-modes) to reduce writes.
 
 ## Time-series queries
 
 **Which revision used more tokens during the rollout?**
 
-Between 10:10 and 10:20 UTC, the support tool sent traffic to both revisions. The hourly total combines them. Use `timeBucket` to compare them in five-minute intervals using the original calls.
+Between 10:10 and 10:20 UTC, the support tool sent traffic to both revisions. The view groups calls by prompt ID, so it combines the revisions. Use `timeBucket` on the original calls to compare them.
 
 ```ts
 import { and, avg, count, eq, gte, lt } from 'drizzle-orm'
@@ -175,18 +193,29 @@ const claimed = await store.prepare(`
 
 For data you can distribute by key, use `shard({ key: productId })`. Rendezvous hashing gives the same answer for the same key and binding names. Adding, removing or renaming bindings can change the answer. Plan the data move before changing the configuration. D1Works leaves existing rows in place.
 
-The [private gateway in the GitHub prerelease](cli/README.md#try-the-shipping-queue) can add tenant filters to a supported subset of SQL. It requires a separate Worker.
+For automatic tenant filters, use [D1Works Gateway](gateway/README.md#try-the-shipping-queue). Authorize the store in your app first. The Gateway client works with the same Drizzle driver.
+
+```ts
+import { d1works } from 'd1works-gateway'
+import { drizzle } from 'drizzle-orm/d1'
+
+const db = drizzle(d1works(env.GATEWAY, { tenant: storeId }))
+```
 
 ## Benchmarks
 
-In a [local D1 test](results/extensions.json), the hourly view reduced the number of rows read for a daily report. Maintaining the view increased writes.
+We inserted one event per minute for one day on [hosted D1](results/rollups-remote.json). Each report covers the full day. All views updated immediately.
 
-| Operation | Source table only | With an immediate hourly view |
-| --- | ---: | ---: |
-| Rows written for 1,440 readings | 2,880 | 4,320 |
-| Rows read for the same 24 hourly results | 2,880 | 49 |
+| Operation | Source only | One five-minute view | Five-minute, hourly and daily views |
+| --- | ---: | ---: | ---: |
+| Rows written for 1,440 events | 2,880 | 4,320 | 7,200 |
+| Rows read for 288 five-minute results | 2,880 | 288 | 288 |
+| Rows read for 24 hourly results | 2,880 | 576 | 24 |
+| Rows read for one daily result | 2,880 | 576 | 1 |
 
-History also adds writes. In the same test, editing one row required three writes with history and one without it.
+One view cut reads for the hourly chart by 80% and added 50% more writes. At one event every ten minutes, the same view saved **no reads** for that chart. [Compare storage, query time and event rates](integrations/drizzle/timeseries.md#what-does-it-cost).
+
+History also adds writes. In a [local D1 test](results/extensions.json), editing one row required three writes with history and one without it.
 
 Direct shard selection runs inside your Worker. The optional gateway adds one service call per query or batch. The [Cloudflare measurements](compatibility/performance.md) compare both paths on the same database with the same tenant filter.
 
