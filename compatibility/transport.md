@@ -13,8 +13,8 @@ nice -n 10 pnpm install --frozen-lockfile
 nice -n 10 rustup target add wasm32-unknown-unknown
 nice -n 10 cargo install worker-build --version 0.10.0 --locked -j 2
 nice -n 10 env CARGO_BUILD_JOBS=2 pnpm build
-nice -n 10 env CARGO_BUILD_JOBS=2 pnpm build:bench
-nice -n 10 pnpm test
+nice -n 10 env CARGO_BUILD_JOBS=2 pnpm --filter d1works-gateway build:bench
+nice -n 10 node --test --test-concurrency=1 test.mjs
 nice -n 10 node compute/bench.mjs
 nice -n 10 env ROUNDS=100 pnpm bench
 nice -n 10 env ROWS=86400 ROUNDS=20 pnpm bench

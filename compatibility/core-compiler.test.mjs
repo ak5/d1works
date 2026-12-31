@@ -15,6 +15,14 @@ import { compileQuery, declarations } from '../cli/dialect.mjs'
 
 const remote = process.argv.includes('--remote')
 
+test('direct CLI accepts only compiler commands and module configs', async () => {
+  assert.match((await cli(['--help'])).usage, /^d1works /)
+  await assert.rejects(cli(['init']), /Expected d1works check/)
+  await assert.rejects(cli(['check', '--config', 'd1works.json']), /d1works\.config\.ts/)
+  await assert.rejects(cli(['generate', '--global']), /Unknown option/)
+  await assert.rejects(cli(['check', '--into', '0001.sql']), /Expected d1works check/)
+})
+
 function project(t, typed = false) {
   const root = join(import.meta.dirname, '../tmp')
   mkdirSync(root, { recursive: true })

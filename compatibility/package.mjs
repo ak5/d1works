@@ -1,115 +1,220 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
+import { build } from 'esbuild'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
-import { applyMigrations } from '../cli/migrate.mjs'
-import { discover } from '../cli/schema.mjs'
+import { getPlatformProxy } from 'wrangler'
 
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
-const { version, devDependencies } = read('package.json')
-const input = process.argv[2] ?? '.wrangler/d1works-' + version + '.tgz'
-const artifact = input.startsWith('https://') ? input : resolve(input)
 const wrangler = resolve('node_modules/.bin/wrangler')
-if (!process.argv[2]) execFileSync('pnpm', ['pack', '--pack-destination', '.wrangler'])
-for (const typed of [false, true]) {
-  const cwd = mkdtempSync(join(tmpdir(), 'd1works-consumer-'))
-  try {
-    const path = file => join(cwd, file)
-    const env = { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false', WRANGLER_LOG_PATH: cwd }
-    for (const key of Object.keys(env)) if (/^(CLOUDFLARE_|CF_|CARGO|RUST)/.test(key)) delete env[key]
-    const run = (bin, ...args) => execFileSync(bin, args, { cwd, env, encoding: 'utf8', timeout: 120_000 })
-    writeFileSync(path('package.json'), JSON.stringify({ private: true, type: 'module' }))
-    run('pnpm', 'add', artifact, ...(typed ? ['drizzle-orm@' + devDependencies['drizzle-orm']] : []))
-    const pkg = path('node_modules/d1works')
-    const metadata = read(join(pkg, 'package.json'))
-    assert.equal(metadata.version, version)
-    assert.equal(existsSync(path('node_modules/drizzle-orm')), typed)
-    const cli = (...args) => JSON.parse(run(path('node_modules/.bin/d1works'), ...args))
-    const features = ['sharding', 'snapshots', ...(typed ? ['materialized', 'temporal', 'timeseries'] : [])]
-    for (const feature of features) {
-      const entry = metadata.exports['./' + feature]
-      assert.ok(existsSync(join(pkg, entry.types)), feature)
+const core = read('package.json'), gateway = read('gateway/package.json')
+const remote = process.argv.includes('--remote')
+const [only, archive] = process.argv.slice(2).filter(arg => arg !== '--remote')
+const profiles = only ? [only] : ['core', 'gateway', 'both']
+if (!profiles.every(p => ['core', 'gateway', 'both'].includes(p)) || (archive && only === 'both'))
+  throw new Error('Use [core|gateway|both] [single archive path or URL] [--remote]')
+
+function artifact(pkg) {
+  if (archive) return archive.startsWith('https://') ? archive : resolve(archive)
+  const path = resolve('.wrangler', pkg === core ? 'core' : 'gateway', pkg.name + '-' + pkg.version + '.tgz')
+  console.log(pkg.name, 'archive bytes', statSync(path).size)
+  return path
+}
+
+// Stay outside the workspace so missing dependencies cannot resolve through its node_modules.
+for (const profile of profiles) {
+  const packages = profile === 'both' ? [core, gateway] : [profile === 'core' ? core : gateway]
+  const inputs = packages.map(artifact)
+  for (const typed of [false, true]) {
+    const cwd = mkdtempSync(join(tmpdir(), 'd1works-consumer-'))
+    try {
+      await verify(cwd, packages, inputs, typed)
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
     }
+  }
+}
+
+async function verify(cwd, packages, inputs, typed) {
+  const direct = packages.includes(core), routed = packages.includes(gateway)
+  const prompts = direct && routed && typed
+  const path = file => join(cwd, file)
+  const write = (file, data) => writeFileSync(path(file), typeof data === 'string' ? data : JSON.stringify(data))
+  const env = { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false', WRANGLER_LOG_PATH: cwd }
+  const localEnv = { ...env }
+  for (const key of Object.keys(localEnv)) if (/^(CLOUDFLARE_|CF_|CARGO|RUST)/.test(key)) delete localEnv[key]
+  const run = (bin, ...args) => execFileSync(bin, args, {
+    cwd, env: remote && bin === wrangler ? env : localEnv, encoding: 'utf8', timeout: 120_000,
+  })
+  const cli = (pkg, ...args) => JSON.parse(run(path('node_modules/.bin/' + pkg.name), ...args))
+  write('package.json', { private: true, type: 'module' })
+  run('pnpm', 'add', '--ignore-scripts', ...inputs, ...(typed ? ['drizzle-orm@' + core.devDependencies['drizzle-orm']] : []))
+  assert.equal(existsSync(path('node_modules/drizzle-orm')), typed)
+  for (const pkg of [core, gateway]) {
+    const dir = path('node_modules/' + pkg.name)
+    assert.equal(existsSync(dir), packages.includes(pkg))
+    assert.equal(existsSync(path('node_modules/.bin/' + pkg.name)), packages.includes(pkg))
+    if (!packages.includes(pkg)) continue
+    const metadata = read(join(dir, 'package.json'))
+    assert.equal(metadata.version, pkg.version)
+    assert.equal(metadata.name, pkg.name)
+    assert.ok(existsSync(join(dir, 'LICENSE')))
+    assert.equal(existsSync(join(dir, 'rust')), pkg === gateway)
+    assert.equal(existsSync(join(dir, 'cli/compile.mjs')), pkg === core)
+    for (const entry of Object.values(metadata.exports)) {
+      for (const file of [entry.types, entry.import]) assert.ok(existsSync(join(dir, file)), file)
+    }
+  }
+  if (direct) {
     mkdirSync(path('direct'))
-    writeFileSync(path('direct/0001_prices.sql'), `CREATE TABLE prices (id INTEGER PRIMARY KEY,
-      sku TEXT NOT NULL, observed_at INTEGER NOT NULL, cents INTEGER NOT NULL)`)
-    writeFileSync(path('prices.sql'), `ALTER TABLE prices ADD SYSTEM VERSIONING;
+    write('direct/0001_prices.sql', `CREATE TABLE prices (id INTEGER PRIMARY KEY,
+      sku TEXT NOT NULL, observed_at INTEGER NOT NULL, cents INTEGER NOT NULL);`)
+    write('prices.sql', `ALTER TABLE prices ADD SYSTEM VERSIONING;
       CREATE MATERIALIZED VIEW by_sku AS
       SELECT sku, time_bucket('5 minutes', observed_at) AS bucket, avg(cents) AS price
       FROM prices GROUP BY 1, 2;`)
-    writeFileSync(path('direct.mjs'), [
-      ...features.map(name => `import 'd1works/${name}'`),
-      "export default { migrations: 'direct', sql: 'prices.sql' }",
-    ].join('\n'))
-    assert.equal(cli('generate', '--config', 'direct.mjs').extensions, 2)
-    assert.equal(cli('check', '--config', 'direct.mjs').statements, 0)
-    if (typed) {
-      cpSync(join(pkg, 'examples/prompts'), path('prompts'), { recursive: true })
-      mkdirSync(path('prompts/migrations/0001_prompts'))
-      renameSync(path('prompts/migrations/0001_prompts.sql'), path('prompts/migrations/0001_prompts/migration.sql'))
-    }
-    const { config, migrations } = cli('init', ...(typed ? ['--migrations', 'prompts/migrations'] : []))
-    const settings = read(config)
-    settings.shards.SHARD_001 = crypto.randomUUID()
-    writeFileSync(config, JSON.stringify(settings))
-    const check = cli('check')
-    const generated = cli('generate')
-    assert.equal(check.fingerprint, generated.fingerprint)
-    const options = read(generated.config)
-    assert.equal(options.workers_dev, false)
-    assert.equal(options.preview_urls, false)
-    assert.deepEqual(options.d1_databases.map(row => row.binding), ['SHARD_001'])
-    const worker = path('.d1works/worker')
-    const wasm = readFileSync(join(worker, 'index_bg.wasm'))
-    for (const value of ['/Users/', '/home/', '/build/Projects/', '/private/tmp/', 'D1WORKS_BENCH']) assert.equal(wasm.includes(value), false, value)
-    run(wrangler, 'deploy', '--dry-run', '--config', generated.config)
-    run(wrangler, 'd1', 'migrations', 'apply', 'SHARD_001', '--local', '--config', generated.config)
-    run(wrangler, 'd1', 'execute', 'SHARD_001', '--local', '--config', generated.config, '--command',
-      'SELECT count(*) FROM ' + (typed ? 'prompt_versions__history' : 'documents'))
+    write('d1works.config.mjs', "export default { migrations: 'direct', sql: 'prices.sql' }")
+    assert.equal(cli(core, 'generate').extensions, 2)
+    assert.equal(cli(core, 'check').statements, 0)
+  }
+  if (prompts) {
+    cpSync('examples/prompts', path('prompts'), { recursive: true })
+    mkdirSync(path('prompts/migrations/0001_prompts'))
+    renameSync(path('prompts/migrations/0001_prompts.sql'), path('prompts/migrations/0001_prompts/migration.sql'))
+  }
+  write('app.mjs', [
+    direct && "export { sharding } from 'd1works/sharding'",
+    direct && typed && "export { timeBucket } from 'd1works/timeseries'",
+    routed && "export { d1works } from 'd1works-gateway'",
+    typed && "export { drizzle } from 'drizzle-orm/d1'; export { sql } from 'drizzle-orm'",
+    prompts && "export * from './prompts/index.mjs'",
+  ].filter(Boolean).join('\n'))
+  const app = await import(pathToFileURL(path('app.mjs')))
+  const bundle = await build({ entryPoints: [path('app.mjs')], format: 'esm', platform: 'browser',
+    bundle: true, minify: true, write: false, metafile: true })
+  assert.ok(!Object.keys(bundle.metafile.inputs).some(key => /\.(wasm|sql)$|\/cli\/|sqlite3-parser/.test(key)))
+  const bytes = bundle.outputFiles[0].contents
+  const label = packages.map(p => p.name).join(' + ') + (typed ? ' with Drizzle' : ' without Drizzle')
+  console.log(label, 'client bytes', bytes.length, 'gzip', gzipSync(bytes).length)
 
-    const modules = globSync(['*.js', '*.wasm', 'snippets/**/*.js'], { cwd: worker }).sort().map(file => ({
-      type: file.endsWith('.wasm') ? 'CompiledWasm' : 'ESModule', path: join(worker, file),
-    }))
-    const m = new Miniflare(convertV4MiniflareOptions({
-      host: '127.0.0.1', port: 0, d1Persist: false,
-      workers: [
-        { name: 'app', compatibilityDate: options.compatibility_date, serviceBindings: { GATEWAY: options.name },
-          modules: true, script: 'export default {}' },
-        { name: options.name, compatibilityDate: options.compatibility_date, modulesRoot: worker, modules,
-          bindings: options.vars, d1Databases: { SHARD_001: settings.shards.SHARD_001 } },
-      ],
-    }))
+  const name = 'd1wp-' + crypto.randomUUID()
+  const base = { name, compatibility_date: '2026-10-23', workers_dev: false, preview_urls: false }
+  const location = remote ? ['--remote'] : ['--local', '--persist-to', 'state']
+  write('wrangler.json', base)
+  let database = { binding: 'DB', database_name: name, database_id: crypto.randomUUID() }
+  let workerConfig
+  if (remote) {
+    console.log('Creating temporary D1', name)
+    run(wrangler, 'd1', 'create', name, '--update-config', '--binding', 'DB')
+  }
+  try {
+    if (remote) {
+      database = read(path('wrangler.json')).d1_databases[0]
+      assert.equal(database.database_name, name)
+      assert.ok(database.database_id)
+    }
+    const settings = { ...base, d1_databases: [{ ...database, migrations_dir: 'direct', remote }] }
+    write('wrangler.json', settings)
+    if (direct) run(wrangler, 'd1', 'migrations', 'apply', 'DB', ...location)
+    if (routed) {
+      const { config } = cli(gateway, 'init', ...(prompts ? ['--migrations', 'prompts/migrations'] : []))
+      const project = read(config)
+      project.name = name + '-gateway'
+      project.shards.SHARD_001 = database.database_id
+      writeFileSync(config, JSON.stringify(project))
+      const check = cli(gateway, 'check')
+      const generated = cli(gateway, 'generate')
+      assert.equal(check.fingerprint, generated.fingerprint)
+      const options = read(generated.config)
+      assert.equal(options.workers_dev, false)
+      assert.equal(options.preview_urls, false)
+      assert.deepEqual(options.d1_databases.map(row => row.binding), ['SHARD_001'])
+      const wasm = readFileSync(path('.d1works/worker/index_bg.wasm'))
+      for (const value of ['/Users/', '/home/', '/build/Projects/', '/private/tmp/', 'D1WORKS_BENCH'])
+        assert.equal(wasm.includes(value), false, value)
+      run(wrangler, 'd1', 'migrations', 'apply', 'SHARD_001', ...location, '--config', generated.config)
+      settings.services = [{ binding: 'GATEWAY', service: project.name, remote }]
+      write('wrangler.json', settings)
+      workerConfig = generated.config
+      run(wrangler, 'deploy', ...(remote ? [] : ['--dry-run']), '--config', workerConfig)
+    }
+    // The administrative config can access the shard. Gateway-only callers get just a service binding.
+    write('client.json', direct ? settings : { ...base, services: settings.services })
+    const proxy = remote
+      ? await getPlatformProxy({ configPath: path('client.json'), remoteBindings: true, persist: false })
+      : await localBindings(cwd, database.database_id, workerConfig, direct)
     try {
-      const db = (await m.getBindings(options.name)).SHARD_001
-      await applyMigrations(db, (await discover(migrations)).migrations)
-      const { GATEWAY } = await m.getBindings('app')
-      writeFileSync(path('app.mjs'), `
-        import { d1works } from 'd1works'
-        export const open = (gateway, tenant) => d1works(gateway, { tenant })
-        ${typed ? "export { drizzle } from 'drizzle-orm/d1'; export * from './prompts/index.mjs'" : ''}
-      `)
-      const app = await import(pathToFileURL(path('app.mjs')))
-      for (const tenant of ['a', 'b']) {
-        const raw = app.open(GATEWAY, tenant)
-        if (typed) {
-          const db = app.drizzle(raw)
-          await db.insert(app.versions).values({ id: 'v1', prompt: 'demo', content: tenant, embeddingId: 'e1', validFrom: 0 })
-          await app.pinInference(db, { id: 'run', prompt: 'demo', effectiveAt: 1, input: 'example' })
-          await db.update(app.versions).set({ content: 'corrected' })
-          assert.equal((await app.inferenceInputs(db, 'run')).content, tenant)
-        } else {
-          await raw.prepare('INSERT INTO documents(id,title) VALUES (?,?)').bind(1, tenant).run()
-          assert.deepEqual(await raw.prepare('SELECT * FROM documents').first(), { id: 1, title: tenant, owner_id: null })
+      const { DB, GATEWAY } = proxy.env
+      assert.equal(Boolean(DB), direct)
+      assert.equal(Boolean(GATEWAY), routed)
+      if (direct) {
+        const db = app.sharding({ shop: DB })({ key: 'one' })
+        await db.prepare("INSERT INTO prices VALUES (1,'x',20,10),(2,'x',280,30),(3,'x',300,40)").run()
+        const rows = typed
+          ? await app.drizzle(db).all(app.sql`SELECT bucket,price FROM by_sku ORDER BY bucket`)
+          : (await db.prepare('SELECT bucket,price FROM by_sku ORDER BY bucket').all()).results
+        assert.deepEqual(rows, [{ bucket: 0, price: 20 }, { bucket: 300, price: 40 }])
+        assert.equal(await db.prepare('SELECT count(*) FROM prices__history').first('count(*)'), 3)
+      }
+      if (routed) {
+        for (const tenant of ['a', 'b']) {
+          const raw = app.d1works(GATEWAY, { tenant })
+          if (prompts) {
+            const db = app.drizzle(raw)
+            await db.insert(app.versions).values({ id: 'v1', prompt: 'demo', content: tenant, embeddingId: 'e1', validFrom: 0 })
+            await app.pinInference(db, { id: 'run', prompt: 'demo', effectiveAt: 1, input: 'example' })
+            await db.update(app.versions).set({ content: 'corrected' })
+            assert.equal((await app.inferenceInputs(db, 'run')).content, tenant)
+          } else {
+            await raw.prepare('INSERT INTO documents(id,title) VALUES (?,?)').bind(1, tenant).run()
+            const row = typed ? await app.drizzle(raw).get(app.sql`SELECT * FROM documents`)
+              : await raw.prepare('SELECT * FROM documents').first()
+            assert.deepEqual(row, { id: 1, title: tenant, owner_id: null })
+          }
         }
       }
     } finally {
-      await m.dispose()
+      await proxy.dispose()
     }
-    console.log('Installed and verified', version, typed ? 'with Drizzle and prompt history' : 'without Drizzle')
+    const table = prompts ? 'inference_runs' : routed ? 'documents' : 'prices'
+    const [check] = JSON.parse(run(wrangler, 'd1', 'execute', 'DB', ...location, '--json',
+      '--command', 'SELECT count(*) AS n FROM ' + table))
+    assert.deepEqual(check.results, [{ n: routed ? 2 : 3 }])
+    console.log('Verified', label, remote ? 'on hosted D1' : 'on local D1')
   } finally {
-    rmSync(cwd, { recursive: true, force: true })
+    if (remote) {
+      try {
+        if (workerConfig) {
+          run(wrangler, 'delete', '--force', '--config', workerConfig)
+          console.log('Deleted private Worker', name + '-gateway')
+        }
+      } finally {
+        run(wrangler, 'd1', 'delete', name, '-y')
+        console.log('Deleted temporary D1', name)
+      }
+    }
   }
+}
+
+async function localBindings(cwd, id, workerConfig, direct) {
+  const compatibilityDate = '2026-10-23'
+  const app = { name: 'app', compatibilityDate, modules: true, script: 'export default {}', d1Databases: direct ? { DB: id } : {} }
+  const workers = [app]
+  if (workerConfig) {
+    const dir = join(cwd, '.d1works/worker')
+    const modules = globSync(['*.js', '*.wasm', 'snippets/**/*.js'], { cwd: dir }).sort().map(file => ({
+      path: join(dir, file), type: file.endsWith('.wasm') ? 'CompiledWasm' : 'ESModule',
+    }))
+    app.serviceBindings = { GATEWAY: 'gateway' }
+    workers.push({ name: 'gateway', compatibilityDate, modules, modulesRoot: dir,
+      d1Databases: { SHARD_001: id }, bindings: read(workerConfig).vars })
+  }
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    host: '127.0.0.1', port: 0, resourcePersistencePath: join(cwd, 'state/v3'), workers,
+  }))
+  return { env: await mf.getBindings('app'), dispose: () => mf.dispose() }
 }

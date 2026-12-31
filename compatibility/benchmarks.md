@@ -46,7 +46,7 @@ Both routes use raw bindings to isolate routing overhead. Each scenario runs a f
 
 ## Disposable Cloudflare comparison
 
-Run `nice -n 10 pnpm test:smoke` after building. It packs the release and exercises it locally. Use `nice -n 10 pnpm bench:drizzle:remote` with that same archive only when an authorized Cloudflare account has capacity for disposable resources.
+Run `nice -n 10 pnpm test:smoke` after building both packages. It packs both archives and exercises them locally. Use `nice -n 10 pnpm bench:drizzle:remote` with those same archives only when an authorized Cloudflare account has capacity for disposable resources.
 
 The script generates Wrangler configs using the packaged CLI. It creates four D1 databases (global, registry and two shards), one KV namespace, three private Rust Workers, a private JavaScript control and a temporary authenticated caller. Service bindings connect the caller to the private Workers. All SQL uses synthetic fixtures. The caller never accepts an arbitrary SQL string. Only the authenticated caller uses workers.dev. The script generates a random resource prefix and attempts deletion in reverse order in a finally block. Inspect the printed prefix if interrupted. Never commit credentials or include them in reports.
 

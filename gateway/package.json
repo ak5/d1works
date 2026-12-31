@@ -1,0 +1,50 @@
+{
+  "name": "d1works-gateway",
+  "version": "0.1.0-alpha.3",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "description": "A private Cloudflare Worker for tenant-scoped queries and routing across D1 databases.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ak5/d1works.git",
+    "directory": "gateway"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "files": [
+    "dist",
+    "cli/*.mjs",
+    "cli/*.sql",
+    "rust/build/index.js",
+    "rust/build/index_bg.js",
+    "rust/build/index_bg.wasm",
+    "rust/build/snippets",
+    "rust/build/package.json"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/gateway/client.d.ts",
+      "import": "./dist/gateway/client.js"
+    }
+  },
+  "bin": {
+    "d1works-gateway": "./cli/index.mjs"
+  },
+  "scripts": {
+    "build:ts": "tsc -p tsconfig.json",
+    "build:rust": "cd rust && RUSTFLAGS=\"--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src\" worker-build --release . --locked",
+    "build:bench": "cd rust && RUSTFLAGS=\"--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src\" worker-build --release --out-dir bench-build . --locked --features bench",
+    "build": "pnpm build:ts && pnpm build:rust",
+    "test": "cargo test --locked --manifest-path rust/Cargo.toml -j 2 && cd .. && node --test --test-concurrency=1 'compatibility/{alpha-routing,binding,drizzle,migrations,project,sharding}.test.mjs'",
+    "check": "pnpm build && pnpm test",
+    "cli": "node cli/index.mjs",
+    "test:package": "cd .. && node compatibility/package.mjs gateway"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261227.1",
+    "typescript": "5.9.3"
+  }
+}

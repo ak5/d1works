@@ -3,15 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, writeFileSy
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { cli } from '../cli/index.mjs'
-import { discover } from '../cli/schema.mjs'
+import { cli } from '../gateway/cli/index.mjs'
+import { discover } from '../gateway/cli/schema.mjs'
 import { applyMigrations, manifest } from '../cli/migrate.mjs'
 
 async function fleet(t) {
   mkdirSync('.wrangler', { recursive: true })
   const dir = mkdtempSync('.wrangler/fleet-test-')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  copyFileSync('cli/schema.sql', join(dir, '0001.sql'))
+  copyFileSync('gateway/cli/schema.sql', join(dir, '0001.sql'))
   const run = (...args) => cli(['--dir', dir, '--migrations', dir, ...args])
   const shard = (binding, callback) => {
     const db = new DatabaseSync(join(dir, binding + '.sqlite'))
@@ -101,7 +101,7 @@ test('pool, pause and promote a single tenant with copy verification, rollback a
 
 test('D1 admin batch rolls failed DDL back with its ledger entry and resumes', async () => {
   const { withDatabases } = await import('./fixture.mjs')
-  const schema = readFileSync(new URL('../cli/schema.sql', import.meta.url), 'utf8')
+  const schema = readFileSync(new URL('../gateway/cli/schema.sql', import.meta.url), 'utf8')
   const plan = await manifest(schema, `CREATE TABLE probe (id INTEGER PRIMARY KEY);
 --> statement-breakpoint
 INSERT INTO probe SELECT id FROM prerequisite`)
@@ -119,8 +119,8 @@ test('D1 promotion verifies an isolated copy, keeps the source and requires an e
   const { dir } = await fleet(t)
   const schema = await discover(dir)
   const { withDatabases } = await import('./fixture.mjs')
-  const { promotePaused } = await import('../cli/tenant.mjs')
-  const { d1works } = await import('d1works')
+  const { promotePaused } = await import('../gateway/cli/tenant.mjs')
+  const { d1works } = await import('d1works-gateway')
   await withDatabases(async ({ admin, registryGateway }) => {
     const DB = admin('DB')
     const env = { DB, SHARD_001: admin('SHARD_001'), SHARD_003: admin('SHARD_003') }

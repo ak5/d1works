@@ -149,7 +149,7 @@ The deferred view indexes pending hours. This added one index write for each of 
 
 ## Pooled shards
 
-The optional gateway supports hourly storage and hourly reports for pooled shards. Set `tenant: true` and omit `interval`. Apply the generated SQL on each shard. Index the source on `(tenant_id, prompt_id, started_at)`. Save the generated table and triggers unchanged in the migration. Run `d1works generate` to discover the call columns and the read-only summary table.
+The optional gateway supports hourly storage and hourly reports for pooled shards. Set `tenant: true` and omit `interval`. Apply the generated SQL on each shard. Index the source on `(tenant_id, prompt_id, started_at)`. Save the generated table and triggers unchanged in the migration. Run `d1works-gateway generate` to discover the call columns and the read-only summary table.
 
 Queries through the tenant binding use the same `read` method. For deferred updates, use the direct D1 binding and an explicit tenant ID. Verify the tenant’s shard before you call `await view.refresh(shard, 'draft-reply', hour, tenantId)`.
 

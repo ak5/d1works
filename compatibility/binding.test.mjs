@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { d1works } from 'd1works'
+import { d1works } from 'd1works-gateway'
 import { withDatabases } from './fixture.mjs'
 
 const headers = { 'x-d1works-version': '1' }

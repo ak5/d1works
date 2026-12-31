@@ -6,7 +6,7 @@ import test from 'node:test'
 import { drizzle } from 'drizzle-orm/d1'
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { materializedView } from 'd1works/drizzle'
-import { discover } from '../cli/schema.mjs'
+import { discover } from '../gateway/cli/schema.mjs'
 import { withDatabases } from './fixture.mjs'
 
 const meter = sqliteTable('meter', {

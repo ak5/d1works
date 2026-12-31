@@ -4,7 +4,7 @@ Start with a small pool of bound D1 databases. Place tenants that need independe
 
 ## Choose a routing strategy
 
-The [gateway](../rust/src/routing.rs) reads one `D1WORKS_ROUTES` variable. Both modes include table metadata and require every target shard to be bound to the deployed Worker.
+The [gateway](../gateway/rust/src/routing.rs) reads one `D1WORKS_ROUTES` variable. Both modes include table metadata and require every target shard to be bound to the deployed Worker.
 
 | Mode | Cost per tenant request or batch | Operational constraint |
 | --- | --- | --- |

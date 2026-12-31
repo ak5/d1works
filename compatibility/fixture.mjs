@@ -2,7 +2,7 @@ import { globSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { build } from 'esbuild'
-import { d1works } from 'd1works'
+import { d1works } from 'd1works-gateway'
 import { applyMigrations, manifest } from '../cli/migrate.mjs'
 
 const root = resolve(import.meta.dirname, '..')
@@ -19,7 +19,7 @@ export const tables = {
 
 export async function openDatabases({ shards = 2, benchmark = false, registry = benchmark, schema, packaged } = {}) {
   const cloud = !!packaged
-  const worker = cloud ? resolve(packaged.gateway.main, '..') : resolve(root, 'rust/build')
+  const worker = cloud ? resolve(packaged.gateway.main, '..') : resolve(root, 'gateway/rust/build')
   const names = Array.from({ length: shards }, (_, i) => 'SHARD_' + String(i + 1).padStart(3, '0'))
   const tenants = { a: names[0], b: names[0], c: names[1] }
   names.forEach((name, i) => tenants['t' + (i + 1)] = name)
@@ -66,11 +66,11 @@ export async function openDatabases({ shards = 2, benchmark = false, registry = 
   try {
     const { DIRECT: direct, GATEWAY: tenantGateway, GLOBAL: gateway, REGISTRY: registryGateway, PRIVATE_ATTACHMENTS: privateAttachments, KV: kv } = await m.getBindings('app')
     const physical = { ...await m.getBindings('gateway'), ...await m.getBindings('global') }
-    const plan = schema?.migrations ?? await manifest(readFileSync(resolve(root, 'cli/schema.sql'), 'utf8'))
+    const plan = schema?.migrations ?? await manifest(readFileSync(resolve(root, 'gateway/cli/schema.sql'), 'utf8'))
     if (!cloud) for (const name of names) await applyMigrations(physical[name], plan)
     if (registry && !cloud) {
       const db = physical.DB
-      await applyMigrations(db, await manifest(readFileSync(resolve(root, 'cli/global.sql'), 'utf8')))
+      await applyMigrations(db, await manifest(readFileSync(resolve(root, 'gateway/cli/global.sql'), 'utf8')))
       await db.batch([
         ...names.map(name => db.prepare("INSERT INTO shards(binding,dedicated,status,version) VALUES (?,0,'ready',?)").bind(name, plan.length)),
         ...Object.entries(tenants).filter(([, name]) => name).map(([id, name]) =>

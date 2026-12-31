@@ -10,7 +10,7 @@ const execute = promisify(execFile)
 const wrangler = join(import.meta.dirname, 'node_modules/.bin/wrangler')
 const entries = {
   js: 'workers/js.mjs',
-  rust: 'rust/bench-build/index.js',
+  rust: 'gateway/rust/bench-build/index.js',
   object: 'workers/object.mjs',
   client: 'workers/client.mjs',
 }

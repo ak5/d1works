@@ -3,7 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', 'gateway-v*']
   workflow_dispatch:
 
 permissions:
@@ -11,6 +11,12 @@ permissions:
 
 jobs:
   verify:
+    name: Verify ${{ matrix.product }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        product: ${{ fromJSON(startsWith(github.ref, 'refs/tags/gateway-v') && '["gateway"]' || startsWith(github.ref, 'refs/tags/v') && '["core"]' || '["core","gateway"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -27,26 +33,41 @@ jobs:
           node-version: 22.21.0
           cache: pnpm
       - run: nice -n 10 pnpm install --frozen-lockfile
-      - run: nice -n 10 rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rustfmt,clippy
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: matrix.product == 'core'
+        run: nice -n 10 pnpm test:core
+      - if: matrix.product == 'gateway'
+        run: nice -n 10 rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rustfmt,clippy
+      - if: matrix.product == 'gateway'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: worker
         with:
           path: ~/.cargo/bin/worker-build
           key: worker-build-0.10.0-linux-1.99.1
-      - if: steps.worker.outputs.cache-hit != 'true'
+      - if: matrix.product == 'gateway' && steps.worker.outputs.cache-hit != 'true'
         run: nice -n 10 cargo install worker-build --version 0.10.0 --locked -j 2
-      - run: nice -n 10 cargo fmt --manifest-path rust/Cargo.toml --check
-      - run: nice -n 10 cargo clippy --locked --all-features --manifest-path rust/Cargo.toml -- -D warnings
-      - run: nice -n 10 pnpm check
-      - run: nice -n 10 pnpm test:package
+      - if: matrix.product == 'gateway'
+        run: |
+          nice -n 10 cargo fmt --manifest-path gateway/rust/Cargo.toml --check
+          nice -n 10 cargo clippy --locked --all-features --manifest-path gateway/rust/Cargo.toml -- -D warnings
+          nice -n 10 pnpm check:gateway
+      - name: Test the standalone archive
+        run: |
+          nice -n 10 pnpm pack:${{ matrix.product }}
+          nice -n 10 pnpm test:package ${{ matrix.product }}
+      - name: Verify both products together
+        if: matrix.product == 'gateway' && github.ref_type != 'tag'
+        run: |
+          nice -n 10 pnpm build
+          nice -n 10 pnpm check:combined
+          nice -n 10 pnpm test:package both
       - name: Checksum the tested package
-        working-directory: .wrangler
+        working-directory: .wrangler/${{ matrix.product }}
         run: sha256sum d1works-*.tgz > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: d1works
+          name: d1works-${{ matrix.product }}
           if-no-files-found: error
           include-hidden-files: true
           path: |
-            .wrangler/d1works-*.tgz
-            .wrangler/SHA256SUMS
+            .wrangler/${{ matrix.product }}/*.tgz
+            .wrangler/${{ matrix.product }}/SHA256SUMS

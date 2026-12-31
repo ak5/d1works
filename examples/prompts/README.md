@@ -6,12 +6,12 @@ The original ticket must still show which instructions the assistant used. A new
 
 ## Set up the example
 
-Copy [index.mjs](index.mjs) and the [migration](migrations/0001_prompts.sql) into a test Worker with D1Works and Drizzle. This example uses separate tables from the [token usage example](../token-usage/queries.ts).
+Copy [index.mjs](index.mjs) and the [migration](migrations/0001_prompts.sql) into a test Worker with D1Works, D1Works Gateway and Drizzle. This example uses separate tables from the [token usage example](../token-usage/queries.ts).
 
-Apply the migration to empty tenant shards and [configure the gateway](../../cli/README.md#from-application-migrations-to-a-gateway). The SQL includes the output of `temporalDDL(versions, { tenant: true })`. Use a private gateway binding. Check the user’s access to the store before you create the client.
+Apply the migration to empty tenant shards and [configure the gateway](../../gateway/README.md#from-application-migrations-to-a-gateway). The SQL includes the output of `temporalDDL(versions, { tenant: true })`. Use a private gateway binding. Check the user’s access to the store before you create the client.
 
 ```js
-import { d1works } from 'd1works'
+import { d1works } from 'd1works-gateway'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { versions, pinInference, inferenceInputs } from './index.mjs'

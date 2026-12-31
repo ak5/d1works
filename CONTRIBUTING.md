@@ -9,11 +9,13 @@ Use Node 22.21 and pnpm 10.32.1. Run the commands from the repository root. The 
 ```sh
 nice -n 10 pnpm install --frozen-lockfile
 nice -n 10 pnpm test:core
+nice -n 10 pnpm pack:core
+nice -n 10 pnpm test:package core
 ```
 
 This builds the TypeScript library, checks the types and tests each Worker import with esbuild. It also runs the [model call example](examples/token-usage) and applies a generated migration to local D1 with Wrangler.
 
-To use this checkout with direct D1, run `nice -n 10 pnpm pack --pack-destination tmp` after the checks. In your Worker project, run `nice -n 10 pnpm add /path/to/archive.tgz` with the path that `pnpm pack` printed. For the optional gateway, use the full build below.
+The archive in `.wrangler/core/` contains the compiler and the application helpers. Install it with `pnpm add /path/to/archive.tgz` in your Worker project. The archive tests use clean projects with and without Drizzle.
 
 To test hosted D1, sign in to Wrangler. If you have several accounts, set `CLOUDFLARE_ACCOUNT_ID` to your test account first. The following command creates a temporary database and can incur charges.
 
@@ -25,24 +27,48 @@ The [integration test](compatibility/core-compiler.test.mjs) applies the migrati
 
 To [benchmark materialized views](integrations/drizzle/timeseries.md#what-does-it-cost), run `nice -n 10 pnpm bench:rollups` locally. For hosted D1, run `nice -n 10 pnpm bench:rollups --remote`. This runs the integration test and benchmark on the same temporary database. The hosted benchmark writes about 59,000 rows, including indexes and triggers. Each command replaces the corresponding JSON report in `results/`.
 
-## Full package checks
+## Gateway checks
 
-Use Rust 1.99.1 for the packaged gateway. After installing the dependencies above, run the following commands serially.
+Run these commands at the repository root. The Gateway build compiles its client and the shared SQL helpers directly from source. It does not need a D1Works build.
 
 ```sh
+nice -n 10 pnpm install --frozen-lockfile
 nice -n 10 rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rustfmt,clippy
 export RUSTUP_TOOLCHAIN=1.99.1 CARGO_BUILD_JOBS=2
 nice -n 10 cargo install worker-build --version 0.10.0 --locked -j 2
-nice -n 10 cargo fmt --manifest-path rust/Cargo.toml --check
-nice -n 10 cargo clippy --locked --all-features --manifest-path rust/Cargo.toml -- -D warnings
+nice -n 10 cargo fmt --manifest-path gateway/rust/Cargo.toml --check
+nice -n 10 cargo clippy --locked --all-features --manifest-path gateway/rust/Cargo.toml -- -D warnings
+nice -n 10 pnpm check:gateway
+nice -n 10 pnpm pack:gateway
+nice -n 10 pnpm test:package gateway
+```
+
+The archive in `.wrangler/gateway/` contains the CLI, client and private Worker. The release build excludes the benchmark endpoints. Use `pnpm --filter d1works-gateway cli --help` to inspect the CLI in this checkout.
+
+## Test both products
+
+With both toolchains installed, run the following commands at the repository root.
+
+```sh
 nice -n 10 pnpm check
 nice -n 10 pnpm test:package
 ```
 
-`pnpm check` compiles TypeScript, builds the release and benchmark Workers separately, checks types, runs Rust and Node tests and exercises the packed Worker with Miniflare on ephemeral loopback ports. `pnpm test:package` installs the archive in two temporary projects, applies local Wrangler migrations and checks both clients. The archive in `.wrangler/` contains the release build only. The CLI uses Node's built-in SQLite API, which can emit an experimental warning.
+The first command builds both products, runs the unit and integration tests, packs both archives and runs a combined smoke test. The second installs each archive separately and both together, with and without Drizzle. Each of the six fixtures checks its CLI, application bundle and local D1 results.
 
-Public CI uses no Cloudflare credentials. The [live benchmark](compatibility/benchmarks.md) is a manual release check on disposable resources and can incur charges.
+Public CI uses no Cloudflare credentials. For a manual hosted check, sign in to Wrangler and set `CLOUDFLARE_ACCOUNT_ID` if needed. Run `nice -n 10 pnpm test:package:remote` with the same archives. Add `core`, `gateway` or `both` to restrict the run to one pair of fixtures.
+
+Each fixture creates a disposable D1 database. Gateway tests also deploy a private Worker. The test uses remote bindings, checks the results through a separate Wrangler process and deletes the resources. This can incur charges. If the test stops early, check the printed name and the Worker with the same name plus `-gateway`.
 
 ## Release
 
-Update the package and Cargo versions, lockfile, install URL and changelog together. Verify the package from a clean checkout. Test the same tarball against disposable Cloudflare resources and confirm cleanup. Review the [results](compatibility/performance.md), verify all indexed row counts, and investigate any median point-read overhead above 5 ms. Attach the tested archive, its SHA-256 checksum, the compatibility matrix and performance reports to a GitHub prerelease for that commit. Re-run `nice -n 10 pnpm test:package <release-tarball-url>` against the uploaded asset. The package stays private to prevent registry publication.
+Both packages stay private in the registry. Publish the tested archives on GitHub only.
+
+| Product | Version files | Git tag | CI artifact |
+| --- | --- | --- | --- |
+| D1Works | Root `package.json` | `v<version>` | `d1works-core` |
+| Gateway | `gateway/package.json` and the matching Cargo manifest and lockfile | `gateway-v<version>` | `d1works-gateway` |
+
+1. Update the selected version, changelog and installation instructions. Run that product’s checks from a clean checkout. Run the combined checks for changes to shared code.
+2. Verify the SHA-256 checksum and test the exact archive on disposable Cloudflare resources. Confirm cleanup. For Gateway changes, review the [live benchmark](compatibility/benchmarks.md) and investigate median point-read overhead above 5 ms.
+3. Attach the tested archive, checksum and relevant reports to the corresponding GitHub prerelease. Run `nice -n 10 pnpm test:package core <url>` or `nice -n 10 pnpm test:package gateway <url>` against the uploaded asset.

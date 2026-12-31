@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Install D1Works for direct D1 access and D1Works Gateway for transparent tenant routing. Each package has a separate CLI and GitHub archive. You can use either one alone.
+- Import `d1works`, `aggregate` and `D1WorksError` from `d1works-gateway`. Use `d1works-gateway` for `d1works.json` projects. The `d1works` command handles direct SQL and Drizzle configurations.
+
 - Set a fixed interval in `materializedView` or SQL `CREATE MATERIALIZED VIEW` on direct D1. The default stays one hour.
 - Use one view for multiple report intervals. For example, use `view.read(id, from, to, { interval: '1 day' })` to combine five-minute summaries. [Compare the costs on hosted D1](integrations/drizzle/timeseries.md#what-does-it-cost).
 

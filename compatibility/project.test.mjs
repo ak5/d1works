@@ -3,9 +3,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { cli } from '../cli/index.mjs'
+import { cli } from '../gateway/cli/index.mjs'
 
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
+
+test('Gateway CLI accepts JSON projects and rejects compiler-only options', async () => {
+  assert.match((await cli(['--help'])).usage, /^d1works-gateway /)
+  await assert.rejects(cli(['check', '--config', 'd1works.config.ts']), /d1works\.json/)
+  await assert.rejects(cli(['generate', '--into', '0001.sql']), /Unknown option/)
+})
+
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), 'd1works-cli-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

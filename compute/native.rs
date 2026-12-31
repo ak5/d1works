@@ -1,6 +1,6 @@
 use std::{hint::black_box, io::{self, Read}, time::Instant};
 
-include!("../rust/src/kernels.rs");
+include!("../gateway/rust/src/kernels.rs");
 
 fn bench<T: std::fmt::Debug>(name: &str, repetitions: usize, f: impl Fn() -> T) {
     let expected = f();

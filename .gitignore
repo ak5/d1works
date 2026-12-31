@@ -14,7 +14,7 @@ dist/
 *.tgz
 *.log
 .DS_Store
-rust/bench-build/
+gateway/rust/bench-build/
 compatibility/starter.*
 results/*
 !results/drizzle-remote.json

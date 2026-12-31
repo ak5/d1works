@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { aggregate } from 'd1works'
-import { discover } from '../cli/schema.mjs'
+import { aggregate } from 'd1works-gateway'
+import { discover } from '../gateway/cli/schema.mjs'
 import { claimOrder, shippingQueue } from '../examples/shipping/orders.ts'
 import { withDatabases } from './fixture.mjs'
 
@@ -121,7 +121,7 @@ test('explicit fan-out weights non-null values and rejects partial results', () 
 
 test('live registry gates each request on tenant status, placement and shard version', () =>
   withDatabases(async ({ registryGateway, admin, tenant }) => {
-    const { d1works } = await import('d1works')
+    const { d1works } = await import('d1works-gateway')
     const db = d1works(registryGateway, { tenant: 'a' })
     const registry = admin('DB')
     const read = () => db.prepare('SELECT title FROM documents').first('title')

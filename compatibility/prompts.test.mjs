@@ -3,7 +3,7 @@ import test from 'node:test'
 import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { asOf, validAt } from 'd1works/drizzle'
-import { discover } from '../cli/schema.mjs'
+import { discover } from '../gateway/cli/schema.mjs'
 import { inferenceInputs, pinInference, versions } from '../examples/prompts/index.mjs'
 import { withDatabases } from './fixture.mjs'
 

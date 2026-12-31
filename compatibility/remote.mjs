@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { build } from 'esbuild'
@@ -54,13 +54,21 @@ async function run(request, url, token) {
   }
 }
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
-const artifact = resolve('.wrangler/d1works-' + read('package.json').version + '.tgz')
+const gatewayArchive = resolve('.wrangler/gateway/d1works-gateway-' + read('gateway/package.json').version + '.tgz')
+const coreArchive = resolve('.wrangler/core/d1works-' + read('package.json').version + '.tgz')
 const scratch = mkdtempSync(join(tmpdir(), 'd1works-packed-'))
 try {
   // Use the same archived CLI, Wasm, migrations and runtime modules locally and on Cloudflare.
-  execFileSync('tar', ['-xzf', artifact, '-C', scratch])
-  const pkg = join(scratch, 'package')
-  const source = join(pkg, 'compatibility')
+  const modules = join(scratch, 'node_modules')
+  const pkg = join(modules, 'd1works-gateway')
+  for (const [archive, dir] of [[gatewayArchive, pkg], [coreArchive, join(modules, 'd1works')]]) {
+    mkdirSync(dir, { recursive: true })
+    execFileSync('tar', ['-xzf', archive, '--strip-components=1', '-C', dir])
+  }
+  cpSync('examples/prompts', join(scratch, 'examples/prompts'), { recursive: true })
+  cpSync(join(pkg, 'cli'), join(scratch, 'gateway/cli'), { recursive: true })
+  cpSync(join(pkg, 'dist/cli'), join(scratch, 'cli'), { recursive: true })
+  const source = join(scratch, 'compatibility')
   mkdirSync(source)
   for (const file of ['remote-worker.mjs', 'extension-schema.mjs', 'measure.mjs', 'benchmark-worker.mjs'])
     copyFileSync(join(import.meta.dirname, file), join(source, file))
@@ -70,8 +78,8 @@ try {
     nodePaths: [resolve('node_modules')], target: 'es2022' })
   const migrations = join(scratch, 'migrations')
   mkdirSync(migrations)
-  const ddl = ['cli/schema.sql', 'examples/prompts/migrations/0001_prompts.sql']
-    .map(file => readFileSync(join(pkg, file), 'utf8'))
+  const ddl = ['gateway/cli/schema.sql', 'examples/prompts/migrations/0001_prompts.sql']
+    .map(file => readFileSync(join(scratch, file), 'utf8'))
   writeFileSync(join(migrations, '0001.sql'), [...ddl, extensionDDL.join(';\n') + ';'].join('\n'))
   function prepare(cwd, prefix, databases) {
     const { DB, CATALOG, ...shards } = Object.fromEntries(databases.map(d => [d.binding, d.database_id]))

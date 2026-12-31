@@ -6,7 +6,7 @@
 
 [![Build and tests on main][checks-badge]][checks] [![Latest GitHub release][release-badge]][release] [![Cloudflare D1][d1-badge]][d1] [![Supported Drizzle version][drizzle-badge]][drizzle] [![MIT license][license-badge]][license]
 
-[Install](#install) · [Examples](#materialized-views) · [Benchmarks](#benchmarks) · [Contribute](CONTRIBUTING.md)
+[Install](#install) · [Gateway](gateway/README.md) · [Examples](#materialized-views) · [Benchmarks](#benchmarks) · [Contribute](CONTRIBUTING.md)
 
 </div>
 
@@ -26,13 +26,24 @@ Import one feature at a time. The optional [SQL compiler](cli/direct.md) turns d
 
 ## Install
 
-The [GitHub prerelease](https://github.com/ak5/d1works/releases/tag/v0.1.0-alpha.2) supports hourly summaries. See the [alpha.2 examples](https://github.com/ak5/d1works/tree/v0.1.0-alpha.2#materialized-views). The CLI requires Node.js 22.18 or later.
+Choose the package that fits your app. You can use either one alone or install both.
+
+| Package | Use it when | CLI and configuration |
+| --- | --- | --- |
+| **D1Works** (`d1works`) | Your Worker uses its own D1 bindings. You need summaries, history, time buckets or shard selection. | `d1works` reads `d1works.config.ts` or `.mjs`. |
+| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Your app selects a tenant once. A private Worker chooses the database and adds tenant filters. | `d1works-gateway` reads `d1works.json`. |
+
+The split packages are available from this checkout. The [published alpha.2 archive](https://github.com/ak5/d1works/tree/v0.1.0-alpha.2#install) has its own instructions. Use Node.js 22.18 or later for the CLIs.
+
+To build D1Works, run these commands at the repository root. You do not need Rust or a Gateway deployment.
 
 ```sh
-pnpm add https://github.com/ak5/d1works/releases/download/v0.1.0-alpha.2/d1works-0.1.0-alpha.2.tgz
+nice -n 10 pnpm install --frozen-lockfile
+nice -n 10 pnpm build
+nice -n 10 pnpm pack:core
 ```
 
-**Configurable intervals require this checkout.** [Run the example locally](integrations/drizzle/timeseries.md#run-the-example) or [build the package](CONTRIBUTING.md#direct-d1-checks) for your Worker.
+In your Worker project, run `pnpm add /path/to/d1works-0.1.0-alpha.3.tgz` with the archive path printed by `pack:core`.
 
 For plain SQL, use the [compiler](cli/direct.md#plain-sql) and `env.DB.prepare()`. For Drizzle, run `pnpm add drizzle-orm@0.45.4` and keep using `drizzle(env.DB)`.
 
@@ -44,7 +55,7 @@ For plain SQL, use the [compiler](cli/direct.md#plain-sql) and `env.DB.prepare()
 | `d1works/sharding` | `sharding` | No |
 | `d1works/snapshots` | [`snapshots` for KV](integrations/drizzle/timeseries.md#publish-a-disposable-snapshot) | No |
 
-The archive includes the compiler and an optional [prebuilt gateway](cli/README.md). Neither runs in your application Worker. The [bundle tests](compatibility/core-modules.test.mjs) check that each import includes only the feature you select and its dependencies.
+The compiler runs at build time. Only your selected helpers run in the application Worker. The [bundle tests](compatibility/core-modules.test.mjs) check that each import includes only the feature you select and its dependencies.
 
 ## Materialized views
 
@@ -182,7 +193,14 @@ const claimed = await store.prepare(`
 
 For data you can distribute by key, use `shard({ key: productId })`. Rendezvous hashing gives the same answer for the same key and binding names. Adding, removing or renaming bindings can change the answer. Plan the data move before changing the configuration. D1Works leaves existing rows in place.
 
-The [private gateway in the GitHub prerelease](cli/README.md#try-the-shipping-queue) can add tenant filters to a supported subset of SQL. It requires a separate Worker.
+For automatic tenant filters, use [D1Works Gateway](gateway/README.md#try-the-shipping-queue). Authorize the store in your app first. The Gateway client works with the same Drizzle driver.
+
+```ts
+import { d1works } from 'd1works-gateway'
+import { drizzle } from 'drizzle-orm/d1'
+
+const db = drizzle(d1works(env.GATEWAY, { tenant: storeId }))
+```
 
 ## Benchmarks
 

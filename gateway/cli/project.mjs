@@ -24,7 +24,7 @@ export function init(config, migrations) {
     shards: { SHARD_001: 'REPLACE_WITH_D1_UUID' },
     tenants: { a: 'SHARD_001', b: 'SHARD_001' },
   }), { flag: 'wx', mode: 0o600 })
-  return { config, migrations: dir, next: 'Set your Worker name, database UUIDs and authorized tenant routes, then run d1works check' }
+  return { config, migrations: dir, next: 'Set your Worker name, database UUIDs and authorized tenant routes, then run d1works-gateway check' }
 }
 
 export function readProject(config) {

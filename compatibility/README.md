@@ -2,7 +2,21 @@
 
 This page describes the current checkout. See the [alpha.2 compatibility matrix](https://github.com/ak5/d1works/blob/v0.1.0-alpha.2/compatibility/README.md) for the published archive.
 
-The GitHub archive contains ESM modules with TypeScript declarations, a Node.js CLI and an optional prebuilt gateway. Use Node.js 22.18 or later for the CLI. We test with pnpm 10.32.1, Wrangler 4.166.0 and the optional `drizzle-orm@0.45.4` peer.
+D1Works and [D1Works Gateway](../gateway/README.md) each ship ESM modules, TypeScript declarations and a CLI. Only the Gateway archive contains the prebuilt Rust Worker. Use Node.js 22.18 or later for the CLIs. We test with pnpm 10.32.1, Wrangler 4.166.0 and the optional `drizzle-orm@0.45.4` peer.
+
+## Package sizes
+
+We tested the alpha.3 development archives in six clean projects on local and hosted D1. The [package test](package.mjs) installed each package alone and both together. It ran each configuration with and without Drizzle.
+
+| Installed packages | Archive bytes | Client bytes without Drizzle | Client bytes with Drizzle |
+| --- | ---: | ---: | ---: |
+| D1Works | 22,548 | 530 | 18,059 |
+| D1Works Gateway | 240,298 | 1,319 | 18,485 |
+| Both | 262,846 | 1,723 | 21,445 |
+
+Archive sizes exclude dependencies. Client sizes are minified and gzipped. The plain clients export the shard selector, the Gateway client or both. The Drizzle clients also export the driver and SQL helper. D1Works adds `timeBucket`. The combined Drizzle example also includes the [prompt history queries](../examples/prompts/README.md).
+
+The CLI and Rust Worker stay out of the application bundle. Installing both packages duplicates a small amount of shared code. [Run the checks](../CONTRIBUTING.md#test-both-products) to measure a different build.
 
 ## Direct D1
 
@@ -60,7 +74,7 @@ The raw client surfaces a `D1WorksError` with a `code` for gateway errors. Drizz
 ## Explicit reads across tenants
 
 ```ts
-import { aggregate } from 'd1works'
+import { aggregate } from 'd1works-gateway'
 const result = await aggregate(env.GATEWAY, {
   tenants: authorizedWorkspaceIds, table: 'readings', column: 'amount',
 })

@@ -1,17 +1,14 @@
 {
   "name": "d1works",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "private": true,
   "files": [
-    "dist",
-    "cli/*.mjs",
-    "cli/*.sql",
-    "rust/build/index.js",
-    "rust/build/index_bg.js",
-    "rust/build/index_bg.wasm",
-    "rust/build/snippets",
-    "rust/build/package.json",
-    "examples/prompts"
+    "dist/src",
+    "dist/integrations",
+    "cli/index.mjs",
+    "cli/compile.mjs",
+    "cli/dialect.mjs",
+    "cli/replay.mjs"
   ],
   "type": "module",
   "sideEffects": false,
@@ -46,31 +43,34 @@
     }
   },
   "scripts": {
-    "build:rust": "cd rust && RUSTFLAGS=\"--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src\" worker-build --release . --locked",
     "build:ts": "tsc -p tsconfig.json",
-    "build": "pnpm build:ts && pnpm build:rust",
-    "test": "node --test --test-concurrency=1 test.mjs 'compatibility/*.test.mjs'",
+    "build": "pnpm build:ts",
+    "test": "pnpm test:types && node --test --test-concurrency=1 'compatibility/core-*.test.mjs' compatibility/token-usage.test.mjs compatibility/snapshots.test.mjs",
     "test:binding": "node --test --test-concurrency=1 compatibility/binding.test.mjs",
     "test:drizzle": "node --test --test-concurrency=1 compatibility/drizzle.test.mjs",
-    "test:types": "tsc --noEmit -p compatibility/tsconfig.json",
-    "test:core": "pnpm build:ts && pnpm test:types && node --test --test-concurrency=1 'compatibility/core-*.test.mjs' compatibility/token-usage.test.mjs",
+    "test:types": "tsc --noEmit -p compatibility/tsconfig.core.json",
+    "test:core": "pnpm build && pnpm test",
     "test:core:remote": "pnpm build:ts && node compatibility/core-compiler.test.mjs --remote",
     "test:sharding": "node --test --test-concurrency=1 compatibility/sharding.test.mjs compatibility/alpha-routing.test.mjs",
     "test:isolation": "pnpm test:sharding",
     "test:migrations": "node --test --test-concurrency=1 compatibility/migrations.test.mjs",
-    "check": "pnpm build && pnpm build:bench && pnpm test:types && cargo test --locked --manifest-path rust/Cargo.toml -j 2 && pnpm test && pnpm test:smoke",
+    "check": "pnpm test:core && pnpm check:gateway && pnpm check:combined",
     "cli": "node cli/index.mjs",
     "bench": "node bench.mjs",
     "bench:drizzle": "node compatibility/bench.mjs",
     "bench:sharding": "node compatibility/bench.mjs --sharding",
     "bench:remote": "node bench.mjs --remote",
-    "test:smoke": "pnpm pack --pack-destination .wrangler && node compatibility/remote.mjs",
+    "test:smoke": "pnpm pack:core && pnpm pack:gateway && node compatibility/remote.mjs",
     "bench:extensions": "node compatibility/extensions-bench.mjs",
     "bench:rollups": "pnpm build:ts && node compatibility/core-compiler.test.mjs --bench",
     "bench:drizzle:remote": "node compatibility/remote.mjs --remote",
     "reports": "node compatibility/reports.mjs",
-    "build:bench": "cd rust && RUSTFLAGS=\"--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src\" worker-build --release --out-dir bench-build . --locked --features bench",
-    "test:package": "node compatibility/package.mjs"
+    "test:package": "node compatibility/package.mjs",
+    "check:gateway": "pnpm --filter d1works-gateway check",
+    "check:combined": "pnpm --filter d1works-gateway build:bench && tsc --noEmit -p compatibility/tsconfig.json && node --test --test-concurrency=1 test.mjs 'compatibility/{compare,prompts,rollups,schema,temporal,timeseries}.test.mjs' && pnpm test:smoke",
+    "pack:core": "pnpm pack --pack-destination .wrangler/core",
+    "pack:gateway": "pnpm --filter d1works-gateway pack --pack-destination .wrangler/gateway",
+    "test:package:remote": "node compatibility/package.mjs --remote"
   },
   "peerDependencies": {
     "drizzle-orm": "0.45.4"
@@ -86,7 +86,8 @@
     "esbuild": "0.28.2",
     "miniflare": "5.20261119.0-beta",
     "typescript": "5.9.3",
-    "wrangler": "4.166.0"
+    "wrangler": "4.166.0",
+    "d1works-gateway": "workspace:*"
   },
   "license": "MIT",
   "description": "Materialized views, row history, time buckets and sharding for Cloudflare D1, with optional Drizzle helpers.",

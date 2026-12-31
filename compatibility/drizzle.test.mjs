@@ -3,7 +3,7 @@ import test from 'node:test'
 import { count, eq, placeholder, relations, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { alias, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
-import { d1works } from 'd1works'
+import { d1works } from 'd1works-gateway'
 import { withDatabases } from './fixture.mjs'
 
 const owners = sqliteTable('owners', {

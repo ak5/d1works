@@ -9,7 +9,7 @@ export async function withLocal(run) {
     d1Databases: { DB: 'bench' },
     kvNamespaces: { KV: 'bench' },
   }
-  const rust = globSync('rust/bench-build/**/*.{js,wasm}').sort()
+  const rust = globSync('gateway/rust/bench-build/**/*.{js,wasm}').sort()
   const modules = (paths) =>
     paths.map((path) => ({
       path: resolve(path),
