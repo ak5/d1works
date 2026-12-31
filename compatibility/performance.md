@@ -1,41 +1,49 @@
-# D1Works v0.1.0-alpha.1 performance
+# D1Works v0.1.0-alpha.2 performance
 
-Three disposable Cloudflare deployments ran on 31 December 2026. The first two used the same candidate archive. The third used the final package after normalizing source paths in the Wasm build. All 1,500 timed requests reached the caller through Singapore (SIN). Each deployment used different temporary resources. All three passed tenant isolation, rollback, binary values, session bookmarks, prompt history and inference replay, hourly summaries and KV checks. All temporary resources were removed.
+**For a single indexed lookup, the optional gateway added 8.32 ms to the median Drizzle request.** Both paths read one row. Direct shard selection runs in the application Worker, so it avoids the extra service call.
 
-**The gateway cost varied.** Compared with manually scoping the same physical shard, static routing added 13.19 ms, 1.65 ms and 9.48 ms to the median Drizzle point read across the three deployments. The JavaScript controls also showed service overhead. Plan for variability and measure your own application before committing to a latency budget.
+We tested the GitHub archive on Cloudflare on 31 December 2026. The direct D1 test applied generated migrations, ran Drizzle and compiled SQL through a remote binding, and checked the result with a separate Wrangler command. It covered history, recorded and effective time, five-minute intervals, immediate and deferred hourly summaries, corrections across hours, deletes and rollback.
 
-## Client latency
+## Gateway comparison
 
-Median milliseconds, ten observations per path per deployment, after two warmups. Latency cells give **first / second / final package**. The manual and routed queries access identical data on the same physical shard. The registry makes one extra lookup per execution, including a batch.
+All 500 timed requests reached the caller in Singapore (SIN). Each cell shows the median client time in milliseconds for ten observations after two warmups. The app selected a shard directly and applied a tenant filter for the baseline. The static gateway chose the same shard and added the filter. The registry gateway also looked up the tenant’s placement in D1.
 
-| Drizzle operation | Manual tenant predicate | Static routing | Live registry | Shard reads / writes |
+| Drizzle operation | Direct shard | Static gateway | Registry gateway | Shard rows read / written |
 | --- | ---: | ---: | ---: | ---: |
-| Point | 70.39 / 64.77 / 68.89 | 83.58 / 66.42 / 78.37 | 88.21 / 81.65 / 88.29 | 1 / 0 |
-| 16-row page | 72.31 / 60.64 / 68.06 | 82.94 / 64.99 / 78.32 | 89.55 / 75.26 / 85.07 | 16 / 0 |
-| Join with owner | 71.19 / 61.07 / 75.20 | 78.70 / 67.29 / 82.54 | 88.48 / 77.16 / 84.35 | 32 / 0 |
-| Eight reads in one batch | 66.64 / 63.59 / 73.60 | 82.28 / 65.86 / 79.43 | 87.14 / 77.94 / 95.37 | 8 / 0 |
-| Update and return | 71.78 / 65.72 / 74.38 | 77.53 / 66.69 / 78.79 | 87.20 / 79.56 / 92.02 | 2 / 1 |
+| Point read | 58.10 | 66.42 | 70.48 | 1 / 0 |
+| 16-row page | 57.42 | 57.85 | 68.92 | 16 / 0 |
+| 16-row join | 56.58 | 60.57 | 66.44 | 32 / 0 |
+| Batch of eight reads | 54.46 | 59.61 | 73.83 | 8 / 0 |
+| Update with returning | 56.65 | 61.08 | 70.04 | 2 / 1 |
 
-The matching raw queries exposed D1 row counters. All three deployments preserved shard reads and writes across all five workloads. The registry lookup control read two additional rows. Each routed operation made one service call. Drizzle's unbatched positional reads omit D1 metadata.
+Drizzle omits D1 metadata for some reads. The equivalent raw SQL queries supplied the row counts. Each route used the same shard row counts for each operation. The registry lookup read two additional rows per execution, including one lookup per batch.
 
-## Investigating the 5 ms threshold
+## Why the point read exceeded 5 ms
 
-The first deployment exceeded the investigation threshold for both raw (+13.61 ms) and Drizzle (+13.19 ms) point queries. Direct global Drizzle and unscoped gateway medians were 70.93 and 85.14 ms, so tenant SQL rewriting was not required for a slowdown. Mean D1 SQL time for the raw manual and static point reads was 0.11 and 0.16 ms. That difference does not explain the observed client delay.
+The client measured an extra 8.32 ms for Drizzle and 0.63 ms for the matching raw query. Inside the calling Worker, both comparisons went from a median of 8 ms to 12 ms. The raw queries spent a mean of 0.14 ms and 0.18 ms in D1 SQL execution. That small SQL difference cannot explain the full client delay.
 
-The second deployment used the identical gateway binary. The raw and Drizzle point differences fell to +2.49 and +1.65 ms. In the second and final deployments we added 200 interleaved controls per run across ten requests. Each latency cell below gives **second / final package**, measured inside the calling Worker, excluding the trip from the external client.
+We also ran 200 interleaved controls inside the caller. This excludes the client’s connection to Cloudflare. Each path had 40 observations.
 
-| Control, 40 measurements per run | Median ms | p95 ms |
+| Operation inside the caller | Median ms | p95 ms |
 | --- | ---: | ---: |
-| Direct D1 point read | 9 / 11 | 12 / 20 |
-| Private JavaScript service, no SQL | 3 / 5 | 5 / 13 |
-| Private Rust service, no SQL | 2 / 4 | 4 / 13 |
-| Private JavaScript service, fixed point read | 15 / 21 | 22 / 28 |
-| Private Rust service, scoped point read | 15 / 19 | 21 / 26 |
+| Direct D1 read | 7 | 11 |
+| JavaScript service, fixed response | 2 | 3 |
+| Rust service, fixed response | 1 | 2 |
+| JavaScript service, fixed D1 read | 10 | 14 |
+| Rust gateway, tenant D1 read | 10 | 13 |
 
-The JavaScript control measured medians of 9 and 11 ms inside its own D1 call. Both no-SQL checks returned a fixed 404. The controls show service overhead even with a trivial handler. They do not identify the exact cause of the first run's delay or isolate Rust CPU cost.
+Both services added a median of 3 ms compared with a direct read in the same round. The Rust gateway took longer than direct D1 in 36 of 40 rounds. The JavaScript control took longer in 37. These results show the cost of a service call. They cannot isolate the cost of Rust or SQL rewriting, or predict a particular application’s latency. The [previous three deployments](https://github.com/ak5/d1works/blob/v0.1.0-alpha.1/compatibility/performance.md) also showed variation.
 
-On the final archive, the client point-read differences were +6.00 ms for raw SQL and +9.48 ms for Drizzle. Mean D1 SQL time for the raw manual and static reads was 0.17 and 0.20 ms. Both measured service paths added multiple milliseconds even though SQL execution times were similar. The release package SHA-256 is `ad5b6493e44ad76bcc171993606805acab08d6daebc2adeea50884840c83adb1`.
+## Verification
 
-Keep static routes while the map fits and placement can change via deployment. Batch related operations on one shard. For one database with no tenant routing requirement, try direct D1 with the temporal helpers. None of these samples establish an upper bound, sustainable throughput, billed CPU or production p99.
+The gateway tests passed for tenant isolation, rollback, session bookmarks, binary values, prompt replay, hourly summaries and KV snapshots. The run used 616 caller requests including warmups, setup and controls. All temporary databases, Workers and the KV namespace were removed.
 
-[Method](benchmarks.md) · [First run](../results/drizzle-remote-first.json) · [Second run and controls](../results/drizzle-remote-second.json) · [Final package](../results/drizzle-remote.json) · [Interactive final report](../results/drizzle-remote.html) · [Platform costs](platform.md)
+The [hourly ingestion benchmark](../results/extensions.json) uses local D1. Treat its row counts separately from the hosted latency results above. These tests do not establish sustained throughput, billed CPU or production tail latency.
+
+Archive SHA-256 for `d1works-0.1.0-alpha.2.tgz`
+
+```text
+781f7f651e1b6c2ebdcf1eda26c4d4774cd24e91e7b08f1671c5ad9c2f11969d
+```
+
+[Method](benchmarks.md) · [Hosted measurements](../results/drizzle-remote.json) · [Interactive report](../results/drizzle-remote.html) · [Platform costs](platform.md)
