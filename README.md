@@ -1,124 +1,173 @@
+<div align="center">
+
 # D1Works
 
-D1Works is a TypeScript library for Cloudflare D1. Use it to keep earlier versions of rows, calculate hourly totals or limit queries to one workspace.
+**Materialized views, time-series queries, row history and sharding for Cloudflare D1**
 
-**[GitHub alpha](https://github.com/ak5/d1works/releases/tag/v0.1.0-alpha.1) · [MIT](LICENSE)** · Use test data only. The alpha has not had an independent [security audit](SECURITY.md).
+[![Build and tests on main][checks-badge]][checks] [![Latest GitHub release][release-badge]][release] [![Cloudflare D1][d1-badge]][d1] [![Supported Drizzle version][drizzle-badge]][drizzle] [![MIT license][license-badge]][license]
 
-[Try the example locally](cli/README.md#try-the-documents-example) · [Install](#install) · [Supported SQL and limits](compatibility/README.md)
+[Install](#install) · [Examples](#materialized-views) · [Benchmarks](#benchmarks) · [Contribute](CONTRIBUTING.md)
 
-## What can I do with D1Works?
+</div>
 
-Suppose your app uses an AI model to summarize documents for several teams. Each team has a workspace. You can use any of the following features on its own.
+D1Works is a TypeScript library that generates SQLite queries, tables and triggers for D1. The included Rust Worker routes queries across databases. You can use each feature independently.
 
-### Find the prompt a model used
+| Feature | What you can do |
+| --- | --- |
+| [Materialized views](#materialized-views) | Store hourly summaries and update them when the data changes. |
+| [Time-series queries](#time-series-queries) | Group measurements into fixed intervals, such as five minutes. |
+| [Row history](#row-history-and-bitemporal-queries) | Read a previous version of a row or reconstruct a past report. |
+| [Sharding](#sharding-across-d1-databases) | Route queries by tenant ID to shared or dedicated D1 databases. |
 
-On Monday, your app asked the model for a one-sentence summary. On Friday, you learn that the team wanted three bullet points starting Monday. You correct the start date of the new prompt.
-
-You can now run two reports for Monday.
-
-| Prompt in effect on (`validAt`) | Include changes recorded through (`asOf`) | Prompt |
-| --- | --- | --- |
-| Monday | Thursday | Summarize in one sentence. |
-| Monday | Friday | Summarize in three bullet points. |
-
-Your app supplies the dates when each prompt applies. D1 records when you change the prompt. A [bitemporal query](integrations/drizzle/temporal.md#two-clocks-for-prompts-and-embeddings) uses both dates.
-
-Use [`temporalDDL`](integrations/drizzle/temporal.md) to generate SQL for a history table and triggers. The triggers save a copy of each row on insert, update or delete.
-
-**What did the model actually use?** The [prompt example](examples/prompts/README.md) records the exact prompt revision and embedding ID for each run. Monday’s run still points to the one-sentence prompt.
-
-### Show token use by hour
-
-You run the model 500 times in one hour. A dashboard that calculates token use from the individual runs reads all 500 results each time it loads.
-
-With [hourly reports](integrations/drizzle/timeseries.md), D1 can update the total each time you save a result. The dashboard can then read one summary for that hour. This feature is experimental.
-
-### Share one database and keep each team’s documents separate
-
-If 100 small teams share one D1 database, you maintain one set of tables. To add a column for all 100 teams, you run one migration. Each team must still see only its own documents.
-
-Atlas and Birch both have a document with ID `42`. A lookup by ID alone can return the wrong team’s document. D1Works adds a workspace filter to each query.
-
-| Workspace (`tenant_id`) | Document ID (`id`) | Title (`title`) |
-| --- | ---: | --- |
-| `atlas` | 42 | Budget |
-| `birch` | 42 | Roadmap |
-
-## How the workspace filter works
-
-D1Works calls a workspace a **tenant**. During setup, D1Works reads your SQL migrations and checks the table keys. In [`d1works.json`](cli/README.md#try-the-documents-example), you specify which database holds each workspace.
-
-For each request, check that the signed-in user can access the workspace. Open a client with the verified `workspaceId`. Every query through this client uses that workspace.
-
-`env.GATEWAY` connects your app to a private Cloudflare Worker called the **gateway**.
-
-```ts
-import { d1works } from 'd1works'
-
-const db = d1works(env.GATEWAY, { tenant: workspaceId })
-const title = await db.prepare('SELECT title FROM documents WHERE id = ?')
-  .bind(42)
-  .first<string>('title')
-```
-
-The same code returns `Budget` for Atlas and `Roadmap` for Birch.
-
-1. The [client](src/index.ts) sends the workspace ID, SQL and values to the gateway.
-2. The [gateway](rust/src/routing.rs) uses your configuration to find the workspace’s D1 database.
-3. The gateway adds the workspace filter to the SQL. For Atlas, the query has the same effect as this statement.
-
-```sql
-SELECT title FROM documents WHERE tenant_id = 'atlas' AND id = 42
-```
-
-D1 runs the query and returns the result through the gateway. The gateway adds `tenant_id` to inserts. It limits updates and deletes to the selected workspace. It rejects [unsupported SQL](compatibility/README.md#sql-and-isolation) before it reaches D1.
-
-**Keep the gateway private.** Any Worker with access to the gateway can select any configured workspace. Use SQL from your app. Pass user input as bound values. Never forward SQL from a user.
-
-### Use Drizzle for the same query
-
-Pass the D1Works client to the standard Drizzle driver. Use this table definition for queries only. The gateway supplies `tenant_id`.
-
-```ts
-import { eq } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/d1'
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
-import { d1works } from 'd1works'
-
-const documents = sqliteTable('documents', {
-  id: integer().primaryKey(),
-  title: text().notNull(),
-  ownerId: integer('owner_id'),
-})
-const db = drizzle(d1works(env.GATEWAY, { tenant: workspaceId }))
-const row = await db.select({ title: documents.title }).from(documents)
-  .where(eq(documents.id, 42)).get()
-const title = row?.title
-```
-
-### What changes in D1?
-
-The [SQL migration](cli/schema.sql) uses `PRIMARY KEY (tenant_id, id)`. This lets both teams use ID `42`. Include `tenant_id` in unique keys and foreign keys too. Supply IDs in your app. D1 cannot generate a separate sequence of numbers for each workspace.
-
-Each D1 database that holds workspace data is a **shard**. You can give a busy team its own shard without changing the app’s queries. Apply the same migrations to every shard. Changing the configuration does **not** move existing rows. Follow the [instructions for moving a workspace](cli/README.md#moving-or-adding-tenants).
+> [!IMPORTANT]
+> **Alpha.** Materialized views and time-series queries are experimental. Use test data only. The project has not had an independent [security audit](SECURITY.md).
 
 ## Install
 
-Use Node.js 22.18 or later and pnpm 10. Run this command in your app directory.
+Install the [GitHub release](https://github.com/ak5/d1works/releases) in your Worker project. The examples use Node.js 22.18 or later and pnpm 10.
 
 ```sh
 pnpm add https://github.com/ak5/d1works/releases/download/v0.1.0-alpha.1/d1works-0.1.0-alpha.1.tgz
 ```
 
-- **For history or hourly reports**, install Drizzle with `pnpm add drizzle-orm@0.45.4`. The [history](integrations/drizzle/temporal.md) and [report](integrations/drizzle/timeseries.md) helpers work directly with D1. You can skip the gateway.
-- **For workspace filters**, [try the local example](cli/README.md#try-the-documents-example) or [connect your app](cli/README.md#from-application-migrations-to-a-gateway). The package includes the compiled Rust Worker. You can use it with or without Drizzle. You do not need Rust tools.
+For the query and history helpers, install Drizzle with `pnpm add drizzle-orm@0.45.4`. These helpers work directly with your existing D1 binding, `env.DB`.
 
-## What does it cost?
+For sharding, deploy the [included Rust Worker](cli/README.md). It accepts plain SQL and queries from the standard Drizzle driver.
 
-- **History** stores a full copy of each changed row. A query for an earlier date can read many versions.
-- **Hourly totals** reduced one [local report](results/extensions.json) from 2,880 rows read to 49. Updating the totals immediately added 1,440 writes for 1,440 samples.
-- **Workspace filters** add one Worker call per query or batch. We [tested a Drizzle query for one row](compatibility/performance.md) on three Cloudflare deployments. The gateway added 1.65 to 13.19 ms to the median response time compared with adding the filter in the app.
+## Materialized views
 
-See the [Free and Paid plan estimates](compatibility/platform.md).
+A materialized view stores the result of a query. For example, a device that reports once a minute produces 1,440 readings a day. A daily chart needs only 24 hourly summaries.
 
-[Contributing](CONTRIBUTING.md) · [Benchmark method](compatibility/benchmarks.md) · [Worker experiments](compatibility/transport.md) · [Prior work](compatibility/prior-art.md)
+Define the view with the columns from your [measurements table](integrations/drizzle/timeseries.md#sample-table).
+
+```ts
+import { drizzle } from 'drizzle-orm/d1'
+import { materializedView, type HourlyAggregate } from 'd1works/drizzle'
+import { samples } from './schema'
+
+const hourly = materializedView('device_hourly', {
+  series: samples.device,
+  timestamp: samples.observedAt,
+  value: samples.reading,
+  mode: 'immediate',
+})
+```
+
+Run the generated SQL once in a migration. D1 creates a summary table, fills it from existing readings and installs three triggers.
+
+```ts
+await env.DB.batch(hourly.migration.map(sql => env.DB.prepare(sql)))
+```
+
+Each insert, update or delete now adjusts the affected totals. Use this query to read one day of results.
+
+```ts
+const db = drizzle(env.DB)
+const start = Date.parse('2026-12-01T00:00:00Z') / 1000
+const report = await db.all<HourlyAggregate>(hourly.read('device-7', start, start + 86400))
+```
+
+The alpha can materialize hourly summaries from a single table. Each series has one key, such as the device ID. The query returns a count, sum and average for each hour with data. See [immediate and deferred updates](integrations/drizzle/timeseries.md#update-modes) to choose when D1 does the work.
+
+## Time-series queries
+
+Use `timeBucket` to group readings at query time. You can choose any fixed interval in seconds. This query finds the highest reading in each five-minute interval. It uses `db`, `samples` and `start` from the previous example. It requires no summary table.
+
+```ts
+import { and, eq, gte, lt, max } from 'drizzle-orm'
+import { timeBucket } from 'd1works/drizzle'
+
+const bucket = timeBucket(samples.observedAt, 300)
+const peaks = await db.select({ bucket, peak: max(samples.reading) })
+  .from(samples)
+  .where(and(
+    eq(samples.device, 'device-7'),
+    gte(samples.observedAt, start),
+    lt(samples.observedAt, start + 86400),
+  ))
+  .groupBy(bucket)
+  .orderBy(bucket)
+```
+
+## Row history and bitemporal queries
+
+Use [`temporalDDL`](integrations/drizzle/temporal.md) to add a history table and triggers to an existing table. D1 saves a copy of each row when you insert, update or delete it. Use `history` to list the changes. Use `asOf` to read the table as it was at a specific time.
+
+```ts
+import { eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/d1'
+import { asOf } from 'd1works/drizzle'
+import { prompts } from './schema'
+
+const db = drizzle(env.DB)
+const past = asOf(prompts, new Date('2026-12-01T00:00:00Z'))
+const prompt = await db.select().from(past).where(eq(past.id, 'summarize')).get()
+```
+
+A [bitemporal query](integrations/drizzle/temporal.md#two-clocks-for-prompts-and-embeddings) uses two dates. For example, on Friday you record a prompt change that took effect on Monday.
+
+- `asOf` selects the version of the table that D1 had recorded by Thursday or Friday.
+- `validAt` selects the prompt that applied on Monday according to that version of the table.
+
+The Thursday report shows the original prompt. The Friday report shows the correction. To record what a model actually used, [save the prompt revision and embedding ID](examples/prompts/README.md) with the run.
+
+## Sharding across D1 databases
+
+Sharding splits data across databases. D1Works uses a tenant ID to choose the database for a query. A tenant can be a customer, an organization or a project.
+
+Small customers can share a database. A customer with more data can have its own database. Each database uses the same tables.
+
+| Tenant ID | D1 database | Result for document 42 |
+| --- | --- | --- |
+| `atlas` | `SHARD_001` | Budget |
+| `birch` | `SHARD_001` | Roadmap |
+| `cedar` | `SHARD_002` | Forecast |
+
+Check that the signed-in user can access the tenant. Open a client with the verified tenant ID once per request.
+
+```ts
+import { d1works } from 'd1works'
+
+const client = d1works(env.GATEWAY, { tenant: tenantId })
+const title = await client.prepare('SELECT title FROM documents WHERE id = ?')
+  .bind(42)
+  .first<string>('title')
+```
+
+The private gateway selects the database and adds the tenant filter to the SQL. D1 runs the query. To use [Drizzle](cli/README.md#query-the-same-table-with-drizzle), pass the same client to `drizzle(client)`.
+
+Keep the gateway private. Never accept SQL from users. Changing a tenant’s database in the configuration does **not** move its rows.
+
+[Try two databases locally](cli/README.md#try-the-documents-example) · [Set up sharding](cli/README.md#from-application-migrations-to-a-gateway) · [Read across tenants](compatibility/README.md#explicit-reads-across-tenants)
+
+## Benchmarks
+
+In a [local D1 test](results/extensions.json), the hourly view reduced the number of rows read for a daily report. Maintaining the view increased writes.
+
+| Operation | Source table only | With an immediate hourly view |
+| --- | ---: | ---: |
+| Rows written for 1,440 readings | 2,880 | 4,320 |
+| Rows read for the same 24 hourly results | 2,880 | 49 |
+
+History also adds writes. In the same test, editing one row required three writes with history and one without it.
+
+Sharding adds one Worker call per query or batch. In [three Cloudflare deployments](compatibility/performance.md), the gateway added 1.65 to 13.19 ms to the median time for a single-row Drizzle query. The comparison used the same database and a tenant filter in the app.
+
+[Benchmark method](compatibility/benchmarks.md) · [Free and Paid plans](compatibility/platform.md) · [Worker experiments](compatibility/transport.md)
+
+## Contributing
+
+Read the [contribution guide](CONTRIBUTING.md) to build and test D1Works. [Open an issue](https://github.com/ak5/d1works/issues) for bugs or feature requests. Report security issues [privately](SECURITY.md).
+
+[MIT license](LICENSE) · [Changelog](CHANGELOG.md) · [Compatibility](compatibility/README.md) · [Prior work](compatibility/prior-art.md)
+
+[checks-badge]: https://github.com/ak5/d1works/actions/workflows/check.yml/badge.svg?branch=main
+[checks]: https://github.com/ak5/d1works/actions/workflows/check.yml
+[release-badge]: https://img.shields.io/github/v/release/ak5/d1works?include_prereleases&logo=github&label=release&color=2563eb
+[release]: https://github.com/ak5/d1works/releases
+[d1-badge]: https://img.shields.io/badge/Cloudflare-D1-f38020?logo=cloudflare&logoColor=f38020
+[d1]: https://developers.cloudflare.com/d1/
+[drizzle-badge]: https://img.shields.io/github/package-json/dependency-version/ak5/d1works/peer/drizzle-orm?label=Drizzle&logo=drizzle&logoColor=c5f74f&color=c5f74f
+[drizzle]: compatibility/README.md
+[license-badge]: https://img.shields.io/github/license/ak5/d1works?color=5960ba
+[license]: LICENSE
