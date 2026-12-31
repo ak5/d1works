@@ -12,12 +12,12 @@
 
 D1Works is a TypeScript library that generates SQLite queries, tables and triggers for D1. The included Rust Worker routes queries across databases. You can use each feature independently.
 
-| Feature | What you can do |
+| Feature | Example |
 | --- | --- |
-| [Materialized views](#materialized-views) | Store hourly summaries and update them when the data changes. |
-| [Time-series queries](#time-series-queries) | Group measurements into fixed intervals, such as five minutes. |
-| [Row history](#row-history-and-bitemporal-queries) | Read a previous version of a row or reconstruct a past report. |
-| [Sharding](#sharding-across-d1-databases) | Route queries by tenant ID to shared or dedicated D1 databases. |
+| [Materialized views](#materialized-views) | Track AI token usage without scanning every call on each dashboard refresh. |
+| [Time-series queries](#time-series-queries) | Compare two prompt revisions during the same five minutes of a rollout. |
+| [Row history](#row-history-and-bitemporal-queries) | Find the prompt and embedding index a request used before a rollback. |
+| [Sharding](#sharding-across-d1-databases) | Run a shipping queue for stores that share a database or have their own. |
 
 > [!IMPORTANT]
 > **Alpha.** Materialized views and time-series queries are experimental. Use test data only. The project has not had an independent [security audit](SECURITY.md).
@@ -36,109 +36,130 @@ For sharding, deploy the [included Rust Worker](cli/README.md). It accepts plain
 
 ## Materialized views
 
-A materialized view stores the result of a query. For example, a device that reports once a minute produces 1,440 readings a day. A daily chart needs only 24 hourly summaries.
+**Why did token usage double when traffic stayed flat?**
 
-Define the view with the columns from your [measurements table](integrations/drizzle/timeseries.md#sample-table).
+A support tool drafts replies to customer tickets. Its dashboard shows the number of model calls and the input tokens they consumed.
+
+| Hour (UTC) | Calls | Input tokens | Tokens per call |
+| --- | ---: | ---: | ---: |
+| 09:00 | 120 | 108,000 | 900 |
+| 10:00 | 120 | 216,000 | 1,800 |
+
+The number of calls stayed the same. Each call used twice as many tokens on average.
+
+This [local example](integrations/drizzle/timeseries.md#run-the-example) uses 240 simulated calls. A materialized view stores hourly counts and sums for each prompt. The dashboard reads the summaries each time it refreshes.
+
+The first three examples use the same [Drizzle tables](examples/token-usage/queries.ts). [Run the migration](integrations/drizzle/timeseries.md#set-up-your-worker) once to create the history and summary tables.
 
 ```ts
 import { drizzle } from 'drizzle-orm/d1'
 import { materializedView, type HourlyAggregate } from 'd1works/drizzle'
-import { samples } from './schema'
+import { calls } from './queries'
 
-const hourly = materializedView('device_hourly', {
-  series: samples.device,
-  timestamp: samples.observedAt,
-  value: samples.reading,
+const hourlyTokens = materializedView('hourly_tokens', {
+  series: calls.promptId,
+  timestamp: calls.startedAt,
+  value: calls.inputTokens,
   mode: 'immediate',
 })
-```
 
-Run the generated SQL once in a migration. D1 creates a summary table, fills it from existing readings and installs three triggers.
-
-```ts
-await env.DB.batch(hourly.migration.map(sql => env.DB.prepare(sql)))
-```
-
-Each insert, update or delete now adjusts the affected totals. Use this query to read one day of results.
-
-```ts
 const db = drizzle(env.DB)
-const start = Date.parse('2026-12-01T00:00:00Z') / 1000
-const report = await db.all<HourlyAggregate>(hourly.read('device-7', start, start + 86400))
+const start = Date.parse('2026-12-01T09:00:00Z') / 1000
+const hours = await db.all<HourlyAggregate>(
+  hourlyTokens.read('draft-reply', start, start + 7200),
+)
 ```
 
-The alpha can materialize hourly summaries from a single table. Each series has one key, such as the device ID. The query returns a count, sum and average for each hour with data. See [immediate and deferred updates](integrations/drizzle/timeseries.md#update-modes) to choose when D1 does the work.
+If a provider corrects a token count, update the original call. A trigger adjusts the total for that hour.
+
+The alpha supports hourly counts, sums and averages per series. You can [defer updates](integrations/drizzle/timeseries.md#update-modes) to reduce writes.
 
 ## Time-series queries
 
-Use `timeBucket` to group readings at query time. You can choose any fixed interval in seconds. This query finds the highest reading in each five-minute interval. It uses `db`, `samples` and `start` from the previous example. It requires no summary table.
+**Which revision used more tokens during the rollout?**
+
+Between 10:10 and 10:20 UTC, the support tool sent traffic to both revisions. The hourly total combines them. Use `timeBucket` to compare them in five-minute intervals using the original calls.
 
 ```ts
-import { and, eq, gte, lt, max } from 'drizzle-orm'
+import { and, avg, count, eq, gte, lt } from 'drizzle-orm'
 import { timeBucket } from 'd1works/drizzle'
 
-const bucket = timeBucket(samples.observedAt, 300)
-const peaks = await db.select({ bucket, peak: max(samples.reading) })
-  .from(samples)
-  .where(and(
-    eq(samples.device, 'device-7'),
-    gte(samples.observedAt, start),
-    lt(samples.observedAt, start + 86400),
-  ))
-  .groupBy(bucket)
-  .orderBy(bucket)
+const from = Date.parse('2026-12-01T10:10:00Z') / 1000
+const bucket = timeBucket(calls.startedAt, 300)
+const comparison = await db.select({
+  bucket,
+  revision: calls.promptRevision,
+  requests: count(),
+  tokensPerCall: avg(calls.inputTokens).mapWith(Number),
+}).from(calls).where(and(
+  eq(calls.promptId, 'draft-reply'),
+  gte(calls.startedAt, from),
+  lt(calls.startedAt, from + 600),
+)).groupBy(bucket, calls.promptRevision).orderBy(bucket, calls.promptRevision)
 ```
+
+| Start (UTC) | Revision | Calls | Tokens per call |
+| --- | ---: | ---: | ---: |
+| 10:10 | 1 | 8 | 905 |
+| 10:10 | 2 | 2 | 2,080 |
+| 10:15 | 1 | 2 | 880 |
+| 10:15 | 2 | 8 | 2,105 |
+
+Revision 2 went from 20% to 80% of calls. It used more than twice as many tokens per call in both intervals.
 
 ## Row history and bitemporal queries
 
-Use [`temporalDDL`](integrations/drizzle/temporal.md) to add a history table and triggers to an existing table. D1 saves a copy of each row when you insert, update or delete it. Use `history` to list the changes. Use `asOf` to read the table as it was at a specific time.
+**Which prompt and search index did each call use?**
+
+After a rollback, the live prompt points to the old index again. Each call still has the prompt ID and exact revision that the app used. Join both fields to the [row history](integrations/drizzle/temporal.md) to compare two calls from the rollout.
 
 ```ts
-import { eq } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/d1'
-import { asOf } from 'd1works/drizzle'
-import { prompts } from './schema'
+import { inArray, ne } from 'drizzle-orm'
+import { history } from 'd1works/drizzle'
+import { prompts } from './queries'
 
-const db = drizzle(env.DB)
-const past = asOf(prompts, new Date('2026-12-01T00:00:00Z'))
-const prompt = await db.select().from(past).where(eq(past.id, 'summarize')).get()
+const revisions = history(prompts)
+const inputs = await db.select({
+  callId: calls.id,
+  instructions: revisions.instructions,
+  embeddingId: revisions.embeddingId,
+}).from(calls).innerJoin(revisions, and(
+  eq(revisions.id, calls.promptId),
+  eq(revisions._revision, calls.promptRevision),
+  ne(revisions._operation, 'delete'),
+)).where(inArray(calls.id, ['call-140', 'call-141'])).orderBy(calls.id)
 ```
 
-A [bitemporal query](integrations/drizzle/temporal.md#two-clocks-for-prompts-and-embeddings) uses two dates. For example, on Friday you record a prompt change that took effect on Monday.
+Both calls used the same instructions. The index changed from `help-sections-v3` to `help-pages-v1`. Check whether the new search returned whole articles instead of individual sections. The token counts alone cannot tell you why usage increased.
 
-- `asOf` selects the version of the table that D1 had recorded by Thursday or Friday.
-- `validAt` selects the prompt that applied on Monday according to that version of the table.
+A [bitemporal query](integrations/drizzle/temporal.md#two-clocks-for-prompts-and-embeddings) can also account for a backdated correction. For example, a store corrects the start date of its holiday returns policy. Use `validAt` for the purchase date and `asOf` for the date of the report.
 
-The Thursday report shows the original prompt. The Friday report shows the correction. To record what a model actually used, [save the prompt revision and embedding ID](examples/prompts/README.md) with the run.
+[Run the example](integrations/drizzle/timeseries.md#run-the-example) · [View the queries](examples/token-usage/queries.ts) · [Save the inputs for a model run](examples/prompts/README.md)
 
 ## Sharding across D1 databases
 
-Sharding splits data across databases. D1Works uses a tenant ID to choose the database for a query. A tenant can be a customer, an organization or a project.
+**How can a warehouse pack orders for several stores that reuse order numbers?**
 
-Small customers can share a database. A customer with more data can have its own database. Each database uses the same tables.
+Two small stores share a D1 database. A busy store has a database of its own. All three use the same shipping app and can each have an order `1042`.
 
-| Tenant ID | D1 database | Result for document 42 |
-| --- | --- | --- |
-| `atlas` | `SHARD_001` | Budget |
-| `birch` | `SHARD_001` | Roadmap |
-| `cedar` | `SHARD_002` | Forecast |
-
-Check that the signed-in user can access the tenant. Open a client with the verified tenant ID once per request.
+After checking the employee’s access, open a client for the selected store. When the employee scans an order, claim it with one statement.
 
 ```ts
 import { d1works } from 'd1works'
 
-const client = d1works(env.GATEWAY, { tenant: tenantId })
-const title = await client.prepare('SELECT title FROM documents WHERE id = ?')
-  .bind(42)
-  .first<string>('title')
+const store = d1works(env.GATEWAY, { tenant: storeId })
+const claimed = await store.prepare(`
+  UPDATE orders SET status = 'packing', claimed_by = ?
+  WHERE order_no = ? AND status = 'paid'
+  RETURNING order_no, claimed_by
+`).bind(employeeId, orderNo).first()
 ```
 
-The private gateway selects the database and adds the tenant filter to the SQL. D1 runs the query. To use [Drizzle](cli/README.md#query-the-same-table-with-drizzle), pass the same client to `drizzle(client)`.
+The private gateway selects the store’s database and adds the store ID to the filter. D1 checks the status and updates the order in one statement. If a second employee scans it, the statement returns `null`. Another store’s order `1042` stays available. You can also [claim an order with Drizzle](cli/README.md#query-the-same-table-with-drizzle).
 
-Keep the gateway private. Never accept SQL from users. Changing a tenant’s database in the configuration does **not** move its rows.
+Keep the gateway private. Never accept SQL from users. Changing a store’s route does **not** move its existing orders.
 
-[Try two databases locally](cli/README.md#try-the-documents-example) · [Set up sharding](cli/README.md#from-application-migrations-to-a-gateway) · [Read across tenants](compatibility/README.md#explicit-reads-across-tenants)
+[Try the shipping queue locally](cli/README.md#try-the-shipping-queue) · [Set up sharding](cli/README.md#from-application-migrations-to-a-gateway) · [Read across tenants](compatibility/README.md#explicit-reads-across-tenants)
 
 ## Benchmarks
 

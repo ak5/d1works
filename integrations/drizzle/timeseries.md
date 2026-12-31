@@ -1,92 +1,133 @@
-# Time-series queries and materialized views
+# Investigate a spike in AI token usage
 
-Use [`timeBucket`](../../README.md#time-series-queries) to group measurements when you run a query. Use [`materializedView`](../../README.md#materialized-views) to store hourly summaries for reports you run often. Both helpers are experimental.
+The [support dashboard](../../README.md#materialized-views) shows twice as many input tokens for the same number of model calls. Use one call log for two queries.
 
-## Sample table
+- Use `materializedView` to keep hourly totals for the dashboard.
+- Use `timeBucket` to compare prompt revisions in the five minutes after each deployment step.
 
-Create the source table and index in a D1 migration. Store timestamps as Unix seconds. Each row contains one integer measurement for one device.
+Both helpers are experimental. They use the D1 binding directly.
 
-```sql
-CREATE TABLE samples (
-  id INTEGER PRIMARY KEY,
-  device TEXT NOT NULL,
-  observed_at INTEGER NOT NULL,
-  reading INTEGER NOT NULL
-);
-CREATE INDEX sample_time ON samples (device, observed_at);
+## Run the example
+
+From the D1Works repository root, use Node.js 22.18 or later and pnpm 10. Run the commands in order. You do not need Rust, a Cloudflare account or a model API key.
+
+```sh
+nice -n 10 pnpm install --frozen-lockfile
+nice -n 10 pnpm build:ts
+nice -n 10 node --test --test-concurrency=1 compatibility/token-usage.test.mjs
 ```
 
-Declare the same columns in `schema.ts`.
+The [test](../../compatibility/token-usage.test.mjs) creates a temporary D1 database and simulates 240 calls. It prints hourly totals, five-minute comparisons and the embedding indexes for two calls.
+
+At 10:10 UTC, revision 2 receives 20% of requests. At 10:15, it receives 80%. Compare **tokens per call** because the two revisions receive different amounts of traffic.
+
+The test then restores the earlier index. A lookup by call ID still shows which index the app used for each request. No model runs during this test.
+
+## Set up your Worker
+
+1. [Install D1Works and Drizzle](../../README.md#install).
+2. Copy [queries.ts](../../examples/token-usage/queries.ts) into your Worker project.
+3. Apply [schema.sql](../../examples/token-usage/schema.sql) to an empty test database.
+4. Run `install` once in a migration before publishing your first prompt.
 
 ```ts
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { install } from './queries'
 
-export const samples = sqliteTable('samples', {
-  id: integer().primaryKey(),
-  device: text().notNull(),
-  observedAt: integer('observed_at').notNull(),
-  reading: integer().notNull(),
-})
+await install(env.DB)
 ```
 
-For a five-minute interval, group by `timeBucket(samples.observedAt, 300)`. The result is the start of each interval in Unix seconds. Use a fixed number of seconds. Calendar months and local time zones require different rules.
+The migration creates a history table for prompts and an hourly summary table for calls. It also creates triggers to keep both tables up to date.
 
-## Update modes
+### Record a model call
 
-Choose one mode when you create the view. The [README example](../../README.md#materialized-views) updates the summary immediately. The following example defers the update until you call `refresh`.
+Store the ID and revision of the prompt you send to the model. Keep these values with the request until the provider returns the token count. If you read the current revision after the response arrives, a deployment can change the result.
 
 ```ts
 import { drizzle } from 'drizzle-orm/d1'
-import { materializedView, type HourlyAggregate } from 'd1works/drizzle'
-import { samples } from './schema'
-
-const hourly = materializedView('device_hourly', {
-  series: samples.device,
-  timestamp: samples.observedAt,
-  value: samples.reading,
-  mode: 'deferred',
-})
-
-// Run once after creating the samples table and its index.
-await env.DB.batch(hourly.migration.map(s => env.DB.prepare(s)))
+import { calls } from './queries'
 
 const db = drizzle(env.DB)
-const rows = await db.all<HourlyAggregate>(hourly.read('device-7', 60, 7200))
-await hourly.refresh(env.DB, 'device-7', 0)
+await db.insert(calls).values({
+  id: providerCallId,
+  promptId: selectedPrompt.id,
+  promptRevision: selectedPrompt._revision,
+  startedAt: Math.floor(startedAt.getTime() / 1000),
+  inputTokens: usage.inputTokens,
+}).onConflictDoNothing()
 ```
 
-Use either a direct D1 binding or the global gateway. The migration backfills existing rows and installs three triggers. Reinstall triggers if a migration replaces the source table. Keep series keys as non-null text with binary comparison and both measurement and timestamp as non-null integers. Use explicit physical column names. Limit totals to safe integer precision. Each sample has one series dimension.
+Use one ID per model call. A repeated delivery of the same usage record then leaves the total unchanged. For a correction, update the existing call by ID. Avoid `INSERT OR REPLACE` because SQLite can skip delete triggers.
 
-Reads cover `[from, to)` and return `bucket`, `count`, `sum` and `avg` ordered by bucket start. Empty buckets disappear. Partial buckets use the raw observations in range.
+### Read the reports
 
-- **Immediate** updates counts and sums inside the write. A correction removes the old contribution before adding the new one, even when the series or hour changes.
-- **Deferred** marks affected hours dirty. Reads recompute those hours directly from the indexed source until you call `refresh`. Find pending work with `SELECT series, bucket FROM device_hourly WHERE dirty=1`. Each refresh replaces one hour in an atomic D1 batch. Repeating it is safe. A refresh of a now-empty bucket removes its placeholder.
+```ts
+import { usageByHour, compareRevisions, promptForCall } from './queries'
 
-Use a stable observation primary key and `ON CONFLICT DO NOTHING` for replayed inserts. Use ordinary updates or upserts for corrections. Avoid `INSERT OR REPLACE` because SQLite can skip delete triggers. Keep raw observations for the entire reporting horizon. Deletes retract contributions, including deletes performed for retention.
+const from = Date.parse('2026-12-01T09:00:00Z') / 1000
+const rollout = Date.parse('2026-12-01T10:10:00Z') / 1000
 
-The compatibility test compares both modes to full recomputation through both bindings. Run `nice -n 10 node --test --test-concurrency=1 compatibility/timeseries.test.mjs` after building the project.
+const chart = await usageByHour(env.DB, 'draft-reply', from, from + 7200)
+const comparison = await compareRevisions(env.DB, 'draft-reply', rollout, rollout + 600)
+const original = await promptForCall(env.DB, 'call-141')
+```
+
+These times and IDs match the simulated data. For your own app, use the timestamp and ID from its request log.
+
+The queries use Unix seconds. The start is inclusive and the end is exclusive. A five-minute interval starting at 10:10 includes 10:14:59. The next interval includes 10:15:00.
+
+## Update modes
+
+The [example](../../examples/token-usage/queries.ts) uses `mode: 'immediate'`. Choose a mode before you generate the migration.
+
+- **Immediate** updates the count and sum inside each write. If a correction moves a call to another hour, D1 updates both hours.
+- **Deferred** marks changed hours for a later refresh. Until then, reads calculate those hours from the original calls. Find pending hours with `SELECT series, bucket FROM hourly_tokens WHERE dirty = 1`.
+
+If you select deferred updates, refresh one prompt and hour at a time. Use an exact hour boundary.
+
+```ts
+import { hourlyTokens } from './queries'
+
+const hour = Date.parse('2026-12-01T10:00:00Z') / 1000
+await hourlyTokens.refresh(env.DB, 'draft-reply', hour)
+```
+
+Each refresh replaces one hour in an atomic D1 batch. Repeating it is safe. If you delete the last call in an hour, a refresh removes the empty summary.
+
+Reads return `bucket`, `count`, `sum` and `avg` in time order. Empty hours have no result. The query uses original calls for partial hours. Keep the source rows for the entire reporting period. Deleting a call also removes its contribution to the total.
+
+For another data set, use one non-null text key with binary comparison. Store timestamps and measurements as non-null integers. Index the key and timestamp together. Keep totals within JavaScript’s safe integer range. If you replace the source table, reinstall the triggers.
+
+The [time-series tests](../../compatibility/timeseries.test.mjs) compare both modes with a full calculation after corrections, deletes and partial-hour reads.
 
 ## What does it cost?
 
-[Local row counts](../../results/extensions.json) for a day of 1,440 indexed minute samples show 2,880 writes for raw ingestion, 4,320 for immediate maintenance and 2,904 for deferred maintenance before refresh. A full raw report scanned 2,880 rows. Clean reports read 49. The first deferred report read 1,535 before refreshing all 24 buckets at a cost of 2,927 reads and 48 writes. Recalculate with production data density and correction frequency.
+The [local benchmark](../../results/extensions.json) uses 1,440 indexed minute samples. These measurements come from a separate workload.
+
+| Mode | Rows written during ingestion | Rows read for the first daily report |
+| --- | ---: | ---: |
+| Source table only | 2,880 | 2,880 |
+| Immediate | 4,320 | 49 |
+| Deferred, before refresh | 2,904 | 1,535 |
+
+Refreshing all 24 hours required 2,927 reads and 48 writes. The next deferred report read 49 rows. Measure how often your app writes, corrects and reads the same data before choosing a mode.
 
 ## Pooled shards
 
-Set `tenant: true` in the view configuration. Apply the generated SQL on each shard. Index the source on `(tenant_id, device, observed_at)`. Save the generated table and triggers unchanged in the migration. Run `d1works generate` to discover the sample columns and the read-only summary table.
+Set `tenant: true` in the view configuration. Apply the generated SQL on each shard. Index the source on `(tenant_id, prompt_id, started_at)`. Save the generated table and triggers unchanged in the migration. Run `d1works generate` to discover the call columns and the read-only summary table.
 
-Queries through the tenant binding use the same `read` method. For deferred updates, use the direct D1 binding and an explicit tenant ID. Verify the tenant’s shard before you call `await hourly.refresh(shard, 'device-7', 0, 'atlas')`.
+Queries through the tenant binding use the same `read` method. For deferred updates, use the direct D1 binding and an explicit tenant ID. Verify the tenant’s shard before you call `await hourlyTokens.refresh(shard, 'draft-reply', hour, tenantId)`.
 
 ## Publish a disposable snapshot
 
-Use a fresh immutable generation when a report may be stale, especially when many readers request the same result.
+If many readers request the same report, you can cache a snapshot in KV. Use a new generation when the time range, prompt or source data changes.
 
 ```ts
 import { snapshots } from 'd1works'
 
-const cache = snapshots<HourlyAggregate[]>(env.KV, { tenant: tenantId, view: 'hourly' })
-const generation = await cache.publish(rows, 3600)
+const cache = snapshots<typeof chart>(env.KV, { tenant: tenantId, view: 'hourly' })
+const generation = await cache.publish(chart, 3600)
 const cached = await cache.read(generation, 30_000)
-const report = cached ?? await db.all<HourlyAggregate>(hourly.read('device-7', 60, 7200))
+const report = cached ?? await usageByHour(env.DB, 'draft-reply', from, from + 7200)
 ```
 
 Keep a generation alongside the authorized source revision and query parameters. A generation identifies exactly one result. The second argument to `publish` is a KV TTL in seconds, at least 60. The second argument to `read` is the maximum logical age in milliseconds since publication. Publish JSON-safe values. An absent, unpropagated or expired generation returns null. A KV service error propagates to the caller.
