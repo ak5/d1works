@@ -10,7 +10,8 @@ import { discover } from '../cli/schema.mjs'
 
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const { version, devDependencies } = read('package.json')
-const artifact = process.argv[2] ?? resolve('.wrangler/d1works-' + version + '.tgz')
+const input = process.argv[2] ?? '.wrangler/d1works-' + version + '.tgz'
+const artifact = input.startsWith('https://') ? input : resolve(input)
 const wrangler = resolve('node_modules/.bin/wrangler')
 if (!process.argv[2]) execFileSync('pnpm', ['pack', '--pack-destination', '.wrangler'])
 for (const typed of [false, true]) {
@@ -44,7 +45,7 @@ for (const typed of [false, true]) {
     assert.deepEqual(options.d1_databases.map(row => row.binding), ['SHARD_001'])
     const worker = path('.d1works/worker')
     const wasm = readFileSync(join(worker, 'index_bg.wasm'))
-    for (const value of ['/Users/', '/home/', 'D1WORKS_BENCH']) assert.equal(wasm.includes(value), false, value)
+    for (const value of ['/Users/', '/home/', '/build/Projects/', '/private/tmp/', 'D1WORKS_BENCH']) assert.equal(wasm.includes(value), false, value)
     run(wrangler, 'deploy', '--dry-run', '--config', generated.config)
     run(wrangler, 'd1', 'migrations', 'apply', 'SHARD_001', '--local', '--config', generated.config)
     run(wrangler, 'd1', 'execute', 'SHARD_001', '--local', '--config', generated.config, '--command',

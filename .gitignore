@@ -22,3 +22,4 @@ results/*
 !results/extensions.json
 !results/native.json
 !results/drizzle-remote-first.json
+!results/drizzle-remote-second.json
