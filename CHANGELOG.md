@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.0-alpha.2
+
+- Import only the helpers you need from `d1works/materialized`, `d1works/temporal`, `d1works/timeseries`, `d1works/sharding` or `d1works/snapshots`.
+- [Generate D1 migrations and queries](cli/direct.md) from plain SQL or Drizzle declarations. Run `d1works check` to catch missing triggers and stale generated queries.
+- Add history to an existing Drizzle table with `temporal(table)`. Query recorded and effective time with `FOR SYSTEM_TIME` and `FOR VALID_TIME` in SQL files.
+- Use fixed intervals such as `'5 minutes'`. Rebuild pending hourly summaries in one D1 batch with `refreshPending`.
+- [Choose a D1 binding](README.md#sharding-across-d1-databases) by tenant or key inside your Worker. The app must authorize access and filter shared rows.
+
+The [GitHub archive](https://github.com/ak5/d1works/releases/tag/v0.1.0-alpha.2) includes the optional private gateway. See [compatibility](compatibility/README.md) and [Cloudflare measurements](compatibility/performance.md).
+
 ## v0.1.0-alpha.1
 
 - Open a scoped D1-compatible binding for raw SQL or the official Drizzle D1 driver. Each eligible batch makes one service call.
@@ -8,4 +18,4 @@
 - Keep row history and query recorded and effective time. The prompt example pins exact prompt and embedding references for inference replay.
 - Experiment with hourly rollups, live registry routing, paused tenant moves, explicit cross-tenant aggregates and versioned KV snapshots.
 
-See the [compatibility matrix](compatibility/README.md) and [performance report](compatibility/performance.md) for measured limits.
+See the [alpha.1 compatibility matrix](https://github.com/ak5/d1works/blob/v0.1.0-alpha.1/compatibility/README.md) and [performance report](https://github.com/ak5/d1works/blob/v0.1.0-alpha.1/compatibility/performance.md) for measured limits.

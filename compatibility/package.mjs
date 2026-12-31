@@ -24,9 +24,24 @@ for (const typed of [false, true]) {
     writeFileSync(path('package.json'), JSON.stringify({ private: true, type: 'module' }))
     run('pnpm', 'add', artifact, ...(typed ? ['drizzle-orm@' + devDependencies['drizzle-orm']] : []))
     const pkg = path('node_modules/d1works')
-    assert.equal(read(join(pkg, 'package.json')).version, version)
+    const metadata = read(join(pkg, 'package.json'))
+    assert.equal(metadata.version, version)
     assert.equal(existsSync(path('node_modules/drizzle-orm')), typed)
     const cli = (...args) => JSON.parse(run(path('node_modules/.bin/d1works'), ...args))
+    const features = ['sharding', 'snapshots', ...(typed ? ['materialized', 'temporal', 'timeseries'] : [])]
+    for (const feature of features) {
+      const entry = metadata.exports['./' + feature]
+      assert.ok(existsSync(join(pkg, entry.types)), feature)
+    }
+    mkdirSync(path('direct'))
+    writeFileSync(path('direct/0001_prices.sql'), 'CREATE TABLE prices (sku TEXT PRIMARY KEY NOT NULL, cents INTEGER NOT NULL)')
+    writeFileSync(path('prices.sql'), 'ALTER TABLE prices ADD SYSTEM VERSIONING;')
+    writeFileSync(path('direct.mjs'), [
+      ...features.map(name => `import 'd1works/${name}'`),
+      "export default { migrations: 'direct', sql: 'prices.sql' }",
+    ].join('\n'))
+    assert.equal(cli('generate', '--config', 'direct.mjs').extensions, 1)
+    assert.equal(cli('check', '--config', 'direct.mjs').statements, 0)
     if (typed) {
       cpSync(join(pkg, 'examples/prompts'), path('prompts'), { recursive: true })
       mkdirSync(path('prompts/migrations/0001_prompts'))

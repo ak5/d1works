@@ -1,8 +1,27 @@
-# D1Works v0.1.0-alpha.1 compatibility
+# D1Works v0.1.0-alpha.2 compatibility
+
+The GitHub archive contains ESM modules with TypeScript declarations, a Node.js CLI and an optional prebuilt gateway. Use Node.js 22.18 or later for the CLI. We test with pnpm 10.32.1, Wrangler 4.166.0 and the optional `drizzle-orm@0.45.4` peer.
+
+## Direct D1
+
+These features use your app’s D1 bindings. They require no gateway. You can keep the standard `drizzle-orm/d1` driver or use D1 prepared statements with the [SQL compiler](../cli/direct.md).
+
+| Feature | Support and limits |
+| --- | --- |
+| Migrations | `generate` and `check` replay app migrations in SQLite. Use numbered SQL files or numbered directories containing `migration.sql`. For a Drizzle Kit journal, use `generate --into` with an empty custom migration. |
+| Plain SQL | The CLI accepts `ALTER TABLE … ADD SYSTEM VERSIONING` and a limited hourly `CREATE MATERIALIZED VIEW`. Query files support one `SELECT`, positional parameters, `time_bucket` and time clauses on declared tables. D1 receives the compiled SQLite SQL. |
+| `d1works/temporal` | Use `temporal` with an existing Drizzle table or declare one with `temporalTable`. History requires a single immutable non-null key. Use `asOf` for a revision or date, `validAt` for effective time and `history` for all versions. Your app handles gaps, overlaps and retention. |
+| `d1works/timeseries` | Fixed intervals in seconds, minutes, hours or days. Timestamps use Unix seconds. No calendar months or gap filling. |
+| `d1works/materialized` | Hourly counts, sums and averages for one text series and one integer measurement. Both modes use triggers. Deferred reads recompute pending hours until `refreshPending` or `refresh` rebuilds them. |
+| `d1works/sharding` | A tenant map or rendezvous hashing selects a D1 binding. The app authorizes access, filters shared rows and moves data if the mapping changes. |
+| `d1works/snapshots` | Store JSON results under a new KV generation. Check access and freshness before using a cached result. |
+
+The Drizzle helpers are also available from `d1works/drizzle`. The SQL compiler, shard selector and KV snapshots work without Drizzle. Time-series helpers and materialized views are experimental.
+
+## Optional private gateway
 
 | Interface | Alpha support |
 | --- | --- |
-| Package | ESM with TypeScript declarations. Node 22.18+ for the CLI. Tested with pnpm 10.32.1 and Wrangler 4.166.0. |
 | Workers | Compiled Rust/Wasm gateway, compatibility date 2026-10-23. Private Cloudflare service binding. No Rust tools needed for consumers. |
 | D1 | `prepare`, positional `bind`, `all`, `run`, `first`, `raw`, `batch` and `withSession`. Binary values and duplicate positional column names supported. Global-only `exec`. No `dump`. |
 | Drizzle | Optional peer `drizzle-orm@0.45.4`, official `drizzle-orm/d1` driver. Queries, relationships, prepared statements, returning rows, batches and conflict updates within the SQL subset. |
@@ -12,7 +31,7 @@
 | Experimental | `timeBucket`, `materializedView`, live registry, paused promotion of small plain-table tenants, KV snapshots and explicit cross-tenant aggregates. |
 | Outside the alpha | Per-tenant sequences, automatic resharding, interactive and distributed transactions, cross-shard joins, accepting untrusted SQL, general SQLite compatibility and production guarantees. |
 
-## SQL and isolation
+## Gateway SQL and isolation
 
 Tenant reads cover positional parameters, joins, subqueries, nonrecursive top-level CTEs, common aggregates and window expressions. Writes cover multi-row values, updates, deletes, returning and common conflict clauses. The parser restricts functions, schema qualifiers, hidden columns and CTE shadowing. Tenant DDL, PRAGMA, write subqueries, write CTEs, REPLACE and UPDATE FROM are unavailable. Use a separate migration process.
 
@@ -22,7 +41,7 @@ Each batch belongs to one client or one session. Start with `withSession('first-
 
 A tenant gateway rejects requests without a tenant. A separate global gateway accepts only the unscoped `d1works(env.GLOBAL)` client. Both ends require protocol version 1. Deploy matching client and gateway versions together. A rejected or lost response may follow an executed write. Use idempotent operations where retries matter.
 
-## Errors
+## Gateway errors
 
 The raw client surfaces a `D1WorksError` with a `code` for gateway errors. Drizzle can wrap the original error in `cause`.
 

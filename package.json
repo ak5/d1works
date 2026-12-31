@@ -1,6 +1,6 @@
 {
   "name": "d1works",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "private": true,
   "files": [
     "dist",
@@ -20,6 +20,26 @@
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
     },
+    "./materialized": {
+      "types": "./dist/integrations/drizzle/materialized.d.ts",
+      "import": "./dist/integrations/drizzle/materialized.js"
+    },
+    "./temporal": {
+      "types": "./dist/integrations/drizzle/index.d.ts",
+      "import": "./dist/integrations/drizzle/index.js"
+    },
+    "./timeseries": {
+      "types": "./dist/integrations/drizzle/timeseries.d.ts",
+      "import": "./dist/integrations/drizzle/timeseries.js"
+    },
+    "./sharding": {
+      "types": "./dist/src/sharding.d.ts",
+      "import": "./dist/src/sharding.js"
+    },
+    "./snapshots": {
+      "types": "./dist/src/snapshots.d.ts",
+      "import": "./dist/src/snapshots.js"
+    },
     "./drizzle": {
       "types": "./dist/integrations/drizzle.d.ts",
       "import": "./dist/integrations/drizzle.js"
@@ -33,6 +53,8 @@
     "test:binding": "node --test --test-concurrency=1 compatibility/binding.test.mjs",
     "test:drizzle": "node --test --test-concurrency=1 compatibility/drizzle.test.mjs",
     "test:types": "tsc --noEmit -p compatibility/tsconfig.json",
+    "test:core": "pnpm build:ts && pnpm test:types && node --test --test-concurrency=1 'compatibility/core-*.test.mjs' compatibility/token-usage.test.mjs",
+    "test:core:remote": "pnpm build:ts && node compatibility/core-compiler.test.mjs --remote",
     "test:sharding": "node --test --test-concurrency=1 compatibility/sharding.test.mjs compatibility/alpha-routing.test.mjs",
     "test:isolation": "pnpm test:sharding",
     "test:migrations": "node --test --test-concurrency=1 compatibility/migrations.test.mjs",
@@ -66,7 +88,7 @@
     "wrangler": "4.166.0"
   },
   "license": "MIT",
-  "description": "Tenant routing, temporal queries and time-series helpers for Cloudflare D1 and Drizzle.",
+  "description": "Materialized views, row history, time buckets and sharding for Cloudflare D1, with optional Drizzle helpers.",
   "repository": "github:ak5/d1works",
   "engines": {
     "node": ">=22.18.0"
@@ -74,5 +96,8 @@
   "packageManager": "pnpm@10.32.1",
   "bin": {
     "d1works": "./cli/index.mjs"
+  },
+  "dependencies": {
+    "sqlite3-parser": "0.7.1"
   }
 }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
-import { history } from 'd1works/drizzle'
+import { history } from 'd1works/temporal'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { applyMigrations, manifest } from '../cli/migrate.mjs'
 import {

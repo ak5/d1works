@@ -1,3 +1,8 @@
+import { checkIdentifier } from './identifier.js'
+export { snapshots } from './snapshots.js'
+export { sharding } from './sharding.js'
+export type { D1WorksConfig } from '../integrations/definition.js'
+
 type Param = null | number | string | { $bytes: number[] }
 type Query = { sql: string, params: Param[] }
 type Method = 'all' | 'run' | 'first' | 'raw' | 'batch' | 'exec'
@@ -13,12 +18,6 @@ export class D1WorksError extends Error {
   constructor(readonly code: D1WorksErrorCode, message: string, cause?: string) {
     super(message, cause === undefined ? undefined : { cause: new Error(cause) })
     this.name = 'D1WorksError'
-  }
-}
-
-function checkIdentifier(value: unknown): asserts value is string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
-    throw new TypeError('Invalid tenant or snapshot identifier')
   }
 }
 
@@ -160,28 +159,4 @@ export async function aggregate(gateway: Pick<Fetcher, 'fetch'>, request: {
   if (!Number.isFinite(sum)) throw new RangeError('Aggregate overflow')
   return { rows, count, sum: count ? sum : null, avg: count ? sum / count : null,
     min: count ? min : null, max: count ? max : null }
-}
-
-/** Immutable JSON reports. Callers keep the generation with the trusted source revision. */
-export function snapshots<T>(kv: Pick<KVNamespace, 'get' | 'put'>, { tenant, view }: { tenant: string, view: string }) {
-  checkIdentifier(tenant)
-  checkIdentifier(view)
-  const prefix = `d1works/${tenant}/${view}/`
-  return {
-    async publish(value: T, ttlSeconds: number) {
-      if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60) throw new RangeError('KV TTL must be at least 60 seconds')
-      const generation = crypto.randomUUID()
-      const data = JSON.stringify({ created: Date.now(), value })
-      await kv.put(prefix + generation, data, { expirationTtl: ttlSeconds })
-      return generation
-    },
-    async read(generation: string, maxAgeMs: number) {
-      checkIdentifier(generation)
-      if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 0) throw new RangeError('Expected nonnegative maxAgeMs')
-      const entry = await kv.get<{ created: number, value: T }>(prefix + generation, 'json')
-      if (!entry) return null
-      const age = Date.now() - entry.created
-      return age >= 0 && age <= maxAgeMs ? entry.value ?? null : null
-    },
-  }
 }

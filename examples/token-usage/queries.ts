@@ -1,9 +1,9 @@
 import { and, avg, count, eq, gte, lt, ne } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
-import {
-  history, materializedView, temporalDDL, temporalTable, timeBucket, type HourlyAggregate,
-} from 'd1works/drizzle'
+import { materializedView, type HourlyAggregate } from 'd1works/materialized'
+import { history, temporalDDL, temporalTable } from 'd1works/temporal'
+import { timeBucket } from 'd1works/timeseries'
 
 export const prompts = temporalTable('prompts', {
   id: text().primaryKey(),
@@ -37,7 +37,7 @@ export function usageByHour(binding: D1Database, promptId: string, from: number,
 }
 
 export function compareRevisions(binding: D1Database, promptId: string, from: number, to: number) {
-  const bucket = timeBucket(calls.startedAt, 300)
+  const bucket = timeBucket(calls.startedAt, '5 minutes')
   return drizzle(binding).select({
     bucket,
     revision: calls.promptRevision,

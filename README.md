@@ -10,7 +10,9 @@
 
 </div>
 
-D1Works is a TypeScript library that generates SQLite queries, tables and triggers for D1. The included Rust Worker routes queries across databases. You can use each feature independently.
+D1Works adds hourly summaries, time buckets and row history to Cloudflare D1. You can also choose a database for each request. Your Worker calls D1 directly, with plain SQL or the standard Drizzle driver.
+
+Import one feature at a time. The optional [SQL compiler](cli/direct.md) turns declarations and queries into ordinary SQLite SQL before deployment. D1 runs the triggers when the data changes.
 
 | Feature | Example |
 | --- | --- |
@@ -24,15 +26,23 @@ D1Works is a TypeScript library that generates SQLite queries, tables and trigge
 
 ## Install
 
-Install the [GitHub release](https://github.com/ak5/d1works/releases) in your Worker project. The examples use Node.js 22.18 or later and pnpm 10.
+Install the [GitHub prerelease](https://github.com/ak5/d1works/releases/tag/v0.1.0-alpha.2) in your Worker project. The CLI requires Node.js 22.18 or later.
 
 ```sh
-pnpm add https://github.com/ak5/d1works/releases/download/v0.1.0-alpha.1/d1works-0.1.0-alpha.1.tgz
+pnpm add https://github.com/ak5/d1works/releases/download/v0.1.0-alpha.2/d1works-0.1.0-alpha.2.tgz
 ```
 
-For the query and history helpers, install Drizzle with `pnpm add drizzle-orm@0.45.4`. These helpers work directly with your existing D1 binding, `env.DB`.
+For plain SQL, use the [compiler](cli/direct.md#plain-sql) and `env.DB.prepare()`. For Drizzle, run `pnpm add drizzle-orm@0.45.4` and keep using `drizzle(env.DB)`.
 
-For sharding, deploy the [included Rust Worker](cli/README.md). It accepts plain SQL and queries from the standard Drizzle driver.
+| Import | Exports | Requires Drizzle |
+| --- | --- | --- |
+| `d1works/materialized` | `materializedView` | Yes |
+| `d1works/timeseries` | `timeBucket` | Yes |
+| `d1works/temporal` | `temporal`, `temporalTable`, `asOf`, `history`, `validAt`, `temporalDDL` | Yes |
+| `d1works/sharding` | `sharding` | No |
+| `d1works/snapshots` | [`snapshots` for KV](integrations/drizzle/timeseries.md#publish-a-disposable-snapshot) | No |
+
+The archive includes the compiler and an optional [prebuilt gateway](cli/README.md). Neither runs in your application Worker. The [bundle tests](compatibility/core-modules.test.mjs) check that each import includes only the feature you select and its dependencies.
 
 ## Materialized views
 
@@ -53,7 +63,7 @@ The first three examples use the same [Drizzle tables](examples/token-usage/quer
 
 ```ts
 import { drizzle } from 'drizzle-orm/d1'
-import { materializedView, type HourlyAggregate } from 'd1works/drizzle'
+import { materializedView, type HourlyAggregate } from 'd1works/materialized'
 import { calls } from './queries'
 
 const hourlyTokens = materializedView('hourly_tokens', {
@@ -82,10 +92,10 @@ Between 10:10 and 10:20 UTC, the support tool sent traffic to both revisions. Th
 
 ```ts
 import { and, avg, count, eq, gte, lt } from 'drizzle-orm'
-import { timeBucket } from 'd1works/drizzle'
+import { timeBucket } from 'd1works/timeseries'
 
 const from = Date.parse('2026-12-01T10:10:00Z') / 1000
-const bucket = timeBucket(calls.startedAt, 300)
+const bucket = timeBucket(calls.startedAt, '5 minutes')
 const comparison = await db.select({
   bucket,
   revision: calls.promptRevision,
@@ -115,7 +125,7 @@ After a rollback, the live prompt points to the old index again. Each call still
 
 ```ts
 import { inArray, ne } from 'drizzle-orm'
-import { history } from 'd1works/drizzle'
+import { history } from 'd1works/temporal'
 import { prompts } from './queries'
 
 const revisions = history(prompts)
@@ -142,24 +152,30 @@ A [bitemporal query](integrations/drizzle/temporal.md#two-clocks-for-prompts-and
 
 Two small stores share a D1 database. A busy store has a database of its own. All three use the same shipping app and can each have an order `1042`.
 
-After checking the employee’s access, open a client for the selected store. When the employee scans an order, claim it with one statement.
+Apply the [orders migration](examples/shipping/migrations/0001_orders.sql) to both databases. After checking the employee’s access, select the store’s database. Use the store ID and order number together to claim an order.
 
 ```ts
-import { d1works } from 'd1works'
+import { sharding } from 'd1works/sharding'
 
-const store = d1works(env.GATEWAY, { tenant: storeId })
+const shard = sharding(
+  { shared: env.SHARED, cedar: env.CEDAR },
+  { tenants: { atlas: 'shared', birch: 'shared', cedar: 'cedar' } },
+)
+const store = shard({ tenant: storeId })
 const claimed = await store.prepare(`
   UPDATE orders SET status = 'packing', claimed_by = ?
-  WHERE order_no = ? AND status = 'paid'
+  WHERE tenant_id = ? AND order_no = ? AND status = 'paid'
   RETURNING order_no, claimed_by
-`).bind(employeeId, orderNo).first()
+`).bind(employeeId, storeId, orderNo).first()
 ```
 
-The private gateway selects the store’s database and adds the store ID to the filter. D1 checks the status and updates the order in one statement. If a second employee scans it, the statement returns `null`. Another store’s order `1042` stays available. You can also [claim an order with Drizzle](cli/README.md#query-the-same-table-with-drizzle).
+`shard` returns the original D1 binding. You can also pass it to `drizzle(store)`. If a second employee scans the same order, the update returns `null`. Another store’s order `1042` stays available.
 
-Keep the gateway private. Never accept SQL from users. Changing a store’s route does **not** move its existing orders.
+**Your app controls access.** The selector chooses a database. Include `tenant_id` in every query on shared tables. An unknown tenant raises an error.
 
-[Try the shipping queue locally](cli/README.md#try-the-shipping-queue) · [Set up sharding](cli/README.md#from-application-migrations-to-a-gateway) · [Read across tenants](compatibility/README.md#explicit-reads-across-tenants)
+For data you can distribute by key, use `shard({ key: productId })`. Rendezvous hashing gives the same answer for the same key and binding names. Adding, removing or renaming bindings can change the answer. Plan the data move before changing the configuration. D1Works leaves existing rows in place.
+
+The [private gateway in the GitHub prerelease](cli/README.md#try-the-shipping-queue) can add tenant filters to a supported subset of SQL. It requires a separate Worker.
 
 ## Benchmarks
 
@@ -172,7 +188,7 @@ In a [local D1 test](results/extensions.json), the hourly view reduced the numbe
 
 History also adds writes. In the same test, editing one row required three writes with history and one without it.
 
-Sharding adds one Worker call per query or batch. In [three Cloudflare deployments](compatibility/performance.md), the gateway added 1.65 to 13.19 ms to the median time for a single-row Drizzle query. The comparison used the same database and a tenant filter in the app.
+Direct shard selection runs inside your Worker. The optional gateway adds one service call per query or batch. The [Cloudflare measurements](compatibility/performance.md) compare both paths on the same database with the same tenant filter.
 
 [Benchmark method](compatibility/benchmarks.md) · [Free and Paid plans](compatibility/platform.md) · [Worker experiments](compatibility/transport.md)
 
