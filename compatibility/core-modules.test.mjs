@@ -5,7 +5,7 @@ import { sharding } from 'd1works/sharding'
 
 test('each Worker entry point bundles only the requested feature', async () => {
   const entries = [
-    ['materialized', 'materializedView', ['drizzle/materialized', 'timeseries-ddl', 'definition']],
+    ['materialized', 'materializedView', ['drizzle/materialized', 'timeseries-ddl', 'definition', 'duration']],
     ['temporal', 'asOf', ['drizzle/index', 'definition', 'temporal-ddl']],
     ['temporal', 'validAt', ['drizzle/index']],
     ['timeseries', 'timeBucket', ['drizzle/timeseries', 'duration']],

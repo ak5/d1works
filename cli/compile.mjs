@@ -102,7 +102,8 @@ function plan(db, specs) {
     })
     if (objects.some(o => o.existing)) {
       for (const obj of objects) {
-        check(obj.existing === obj.sql, `Missing or changed ${obj.name}. Add a corrective migration before deploying.`)
+        const hint = spec.kind === 'rollup' ? ' Use a new view name if the interval changed.' : ''
+        check(obj.existing === obj.sql, `Missing or changed ${obj.name}. Add a corrective migration before deploying.${hint}`)
       }
       migration = []
     }

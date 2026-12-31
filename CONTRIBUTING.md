@@ -13,6 +13,8 @@ nice -n 10 pnpm test:core
 
 This builds the TypeScript library, checks the types and tests each Worker import with esbuild. It also runs the [model call example](examples/token-usage) and applies a generated migration to local D1 with Wrangler.
 
+To use this checkout with direct D1, run `nice -n 10 pnpm pack --pack-destination tmp` after the checks. In your Worker project, run `nice -n 10 pnpm add /path/to/archive.tgz` with the path that `pnpm pack` printed. For the optional gateway, use the full build below.
+
 To test hosted D1, sign in to Wrangler. If you have several accounts, set `CLOUDFLARE_ACCOUNT_ID` to your test account first. The following command creates a temporary database and can incur charges.
 
 ```sh
@@ -20,6 +22,8 @@ nice -n 10 pnpm test:core:remote
 ```
 
 The [integration test](compatibility/core-compiler.test.mjs) applies the migrations with `--remote`. It uses a [remote D1 binding](https://developers.cloudflare.com/workers/wrangler/api/#getplatformproxy) for Drizzle and raw SQL, then checks the results with a separate `wrangler d1 execute --remote` call. Only the integration test uses hosted D1. The compiler checks still run locally. The test prints the database name and deletes it on completion. Check for that name if the process stops early.
+
+To [benchmark materialized views](integrations/drizzle/timeseries.md#what-does-it-cost), run `nice -n 10 pnpm bench:rollups` locally. For hosted D1, run `nice -n 10 pnpm bench:rollups --remote`. This runs the integration test and benchmark on the same temporary database. The hosted benchmark writes about 59,000 rows, including indexes and triggers. Each command replaces the corresponding JSON report in `results/`.
 
 ## Full package checks
 

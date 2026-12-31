@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Set a fixed interval in `materializedView` or SQL `CREATE MATERIALIZED VIEW` on direct D1. The default stays one hour.
+- Use one view for multiple report intervals. For example, use `view.read(id, from, to, { interval: '1 day' })` to combine five-minute summaries. [Compare the costs on hosted D1](integrations/drizzle/timeseries.md#what-does-it-cost).
+
 ## v0.1.0-alpha.2
 
 - Import only the helpers you need from `d1works/materialized`, `d1works/temporal`, `d1works/timeseries`, `d1works/sharding` or `d1works/snapshots`.

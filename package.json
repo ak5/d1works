@@ -66,6 +66,7 @@
     "bench:remote": "node bench.mjs --remote",
     "test:smoke": "pnpm pack --pack-destination .wrangler && node compatibility/remote.mjs",
     "bench:extensions": "node compatibility/extensions-bench.mjs",
+    "bench:rollups": "pnpm build:ts && node compatibility/core-compiler.test.mjs --bench",
     "bench:drizzle:remote": "node compatibility/remote.mjs --remote",
     "reports": "node compatibility/reports.mjs",
     "build:bench": "cd rust && RUSTFLAGS=\"--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src\" worker-build --release --out-dir bench-build . --locked --features bench",

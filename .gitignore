@@ -20,6 +20,8 @@ results/*
 !results/drizzle-remote.json
 !results/drizzle-remote.html
 !results/extensions.json
+!results/rollups-local.json
+!results/rollups-remote.json
 !results/native.json
 !results/drizzle-remote-first.json
 !results/drizzle-remote-second.json

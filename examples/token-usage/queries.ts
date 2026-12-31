@@ -1,7 +1,7 @@
 import { and, avg, count, eq, gte, lt, ne } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
-import { materializedView, type HourlyAggregate } from 'd1works/materialized'
+import { materializedView } from 'd1works/materialized'
 import { history, temporalDDL, temporalTable } from 'd1works/temporal'
 import { timeBucket } from 'd1works/timeseries'
 
@@ -19,21 +19,18 @@ export const calls = sqliteTable('model_calls', {
   inputTokens: integer('input_tokens').notNull(),
 })
 
-export const hourlyTokens = materializedView('hourly_tokens', {
+export const tokens = materializedView('tokens_5m', {
   series: calls.promptId,
   timestamp: calls.startedAt,
   value: calls.inputTokens,
+  interval: '5 minutes',
   mode: 'immediate',
 })
 
 // Run once after schema.sql, before the first prompt is published.
 export async function install(binding: D1Database) {
-  const statements = [...temporalDDL(prompts), ...hourlyTokens.migration]
+  const statements = [...temporalDDL(prompts), ...tokens.migration]
   await binding.batch(statements.map(sql => binding.prepare(sql)))
-}
-
-export function usageByHour(binding: D1Database, promptId: string, from: number, to: number) {
-  return drizzle(binding).all<HourlyAggregate>(hourlyTokens.read(promptId, from, to))
 }
 
 export function compareRevisions(binding: D1Database, promptId: string, from: number, to: number) {

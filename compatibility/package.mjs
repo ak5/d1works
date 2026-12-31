@@ -34,13 +34,17 @@ for (const typed of [false, true]) {
       assert.ok(existsSync(join(pkg, entry.types)), feature)
     }
     mkdirSync(path('direct'))
-    writeFileSync(path('direct/0001_prices.sql'), 'CREATE TABLE prices (sku TEXT PRIMARY KEY NOT NULL, cents INTEGER NOT NULL)')
-    writeFileSync(path('prices.sql'), 'ALTER TABLE prices ADD SYSTEM VERSIONING;')
+    writeFileSync(path('direct/0001_prices.sql'), `CREATE TABLE prices (id INTEGER PRIMARY KEY,
+      sku TEXT NOT NULL, observed_at INTEGER NOT NULL, cents INTEGER NOT NULL)`)
+    writeFileSync(path('prices.sql'), `ALTER TABLE prices ADD SYSTEM VERSIONING;
+      CREATE MATERIALIZED VIEW by_sku AS
+      SELECT sku, time_bucket('5 minutes', observed_at) AS bucket, avg(cents) AS price
+      FROM prices GROUP BY 1, 2;`)
     writeFileSync(path('direct.mjs'), [
       ...features.map(name => `import 'd1works/${name}'`),
       "export default { migrations: 'direct', sql: 'prices.sql' }",
     ].join('\n'))
-    assert.equal(cli('generate', '--config', 'direct.mjs').extensions, 1)
+    assert.equal(cli('generate', '--config', 'direct.mjs').extensions, 2)
     assert.equal(cli('check', '--config', 'direct.mjs').statements, 0)
     if (typed) {
       cpSync(join(pkg, 'examples/prompts'), path('prompts'), { recursive: true })

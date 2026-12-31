@@ -1,4 +1,6 @@
-# D1Works v0.1.0-alpha.2 compatibility
+# D1Works compatibility
+
+This page describes the current checkout. See the [alpha.2 compatibility matrix](https://github.com/ak5/d1works/blob/v0.1.0-alpha.2/compatibility/README.md) for the published archive.
 
 The GitHub archive contains ESM modules with TypeScript declarations, a Node.js CLI and an optional prebuilt gateway. Use Node.js 22.18 or later for the CLI. We test with pnpm 10.32.1, Wrangler 4.166.0 and the optional `drizzle-orm@0.45.4` peer.
 
@@ -9,10 +11,10 @@ These features use your app’s D1 bindings. They require no gateway. You can ke
 | Feature | Support and limits |
 | --- | --- |
 | Migrations | `generate` and `check` replay app migrations in SQLite. Use numbered SQL files or numbered directories containing `migration.sql`. For a Drizzle Kit journal, use `generate --into` with an empty custom migration. |
-| Plain SQL | The CLI accepts `ALTER TABLE … ADD SYSTEM VERSIONING` and a limited hourly `CREATE MATERIALIZED VIEW`. Query files support one `SELECT`, positional parameters, `time_bucket` and time clauses on declared tables. D1 receives the compiled SQLite SQL. |
+| Plain SQL | The CLI accepts `ALTER TABLE … ADD SYSTEM VERSIONING` and `CREATE MATERIALIZED VIEW` with one fixed interval. Query files support one `SELECT`, positional parameters, `time_bucket` and time clauses on declared tables. D1 receives the compiled SQLite SQL. |
 | `d1works/temporal` | Use `temporal` with an existing Drizzle table or declare one with `temporalTable`. History requires a single immutable non-null key. Use `asOf` for a revision or date, `validAt` for effective time and `history` for all versions. Your app handles gaps, overlaps and retention. |
 | `d1works/timeseries` | Fixed intervals in seconds, minutes, hours or days. Timestamps use Unix seconds. No calendar months or gap filling. |
-| `d1works/materialized` | Hourly counts, sums and averages for one text series and one integer measurement. Both modes use triggers. Deferred reads recompute pending hours until `refreshPending` or `refresh` rebuilds them. |
+| `d1works/materialized` | Counts, sums and weighted averages for one text series and one integer measurement. Store a fixed interval (default one hour). Read any whole multiple. Both modes use triggers. Reads recompute partial and pending buckets from the original rows. |
 | `d1works/sharding` | A tenant map or rendezvous hashing selects a D1 binding. The app authorizes access, filters shared rows and moves data if the mapping changes. |
 | `d1works/snapshots` | Store JSON results under a new KV generation. Check access and freshness before using a cached result. |
 
