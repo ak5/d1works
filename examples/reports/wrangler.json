@@ -1,0 +1,8 @@
+{
+  "name": "usage-dashboard",
+  "main": "index.ts",
+  "compatibility_date": "2026-10-23",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [{ "binding": "REPORTS", "service": "usage-reports" }]
+}

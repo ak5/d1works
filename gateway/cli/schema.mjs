@@ -109,11 +109,34 @@ export function inspect(db) {
   return { tables, readOnly, keys, fingerprint }
 }
 
-export async function discover(directory) {
+function inspectReader(db, read) {
+  const tables = {}
+  const schema = []
+  const lookup = db.prepare(`SELECT sql FROM main.sqlite_schema
+    WHERE name = ? AND name IN (SELECT name FROM pragma_table_list WHERE schema='main' AND type='table')`)
+  const fields = db.prepare("SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid")
+  for (const name of read) {
+    check(typeof name === 'string' && /^[a-z_][a-z0-9_]*$/.test(name)
+      && !/^(sqlite_|_cf_|_d1works_|d1_migrations$|__drizzle_migrations$)/.test(name),
+      'Expected a lowercase application table name in permissions.read')
+    identifier(name)
+    check(!Object.hasOwn(tables, name), `Duplicate read permission for ${name}`)
+    const table = lookup.get(name)
+    check(table, `Expected an ordinary table for read permission: ${name}`)
+    const columns = fields.all(name).map(c => c.name)
+    check(!columns.some(c => c.toLowerCase() === 'tenant_id'),
+      `Use tenant routing for ${name}. Read permissions expose every row`)
+    tables[name] = columns
+    schema.push(table.sql)
+  }
+  return { tables, readOnly: read, fingerprint: createHash('sha256').update(JSON.stringify(schema)).digest('hex') }
+}
+
+export async function discover(directory, read) {
   const db = new DatabaseSync(':memory:')
   try {
-    const { sources, nested } = await replay(db, directory, 'tenant ')
-    const result = inspect(db)
+    const { sources, nested } = await replay(db, directory, read ? '' : 'tenant ')
+    const result = read ? inspectReader(db, read) : inspect(db)
     check(Object.keys(result.tables).length, 'No tenant tables found')
     return { ...result, migrations: await manifest(...sources), ...(nested ? { nested } : {}) }
   } finally {

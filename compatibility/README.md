@@ -6,13 +6,13 @@ D1Works and [D1Works Gateway](../gateway/README.md) each ship ESM modules, TypeS
 
 ## Package sizes
 
-We tested the alpha.3 development archives in six clean projects on local and hosted D1. The [package test](package.mjs) installed each package alone and both together. It ran each configuration with and without Drizzle.
+The [package test](package.mjs) installs the alpha.3 development archives in eight clean projects. It checks direct D1, tenant routing, read-only reporting and both packages together. Each configuration runs with and without Drizzle on local and hosted D1.
 
 | Installed packages | Archive bytes | Client bytes without Drizzle | Client bytes with Drizzle |
 | --- | ---: | ---: | ---: |
-| D1Works | 22,548 | 530 | 18,059 |
-| D1Works Gateway | 240,298 | 1,319 | 18,485 |
-| Both | 262,846 | 1,723 | 21,445 |
+| D1Works | 22,979 | 530 | 18,059 |
+| D1Works Gateway | 245,593 | 1,319 | 18,485 |
+| Both | 268,572 | 1,723 | 21,445 |
 
 Archive sizes exclude dependencies. Client sizes are minified and gzipped. The plain clients export the shard selector, the Gateway client or both. The Drizzle clients also export the driver and SQL helper. D1Works adds `timeBucket`. The combined Drizzle example also includes the [prompt history queries](../examples/prompts/README.md).
 
@@ -39,6 +39,7 @@ The Drizzle helpers are also available from `d1works/drizzle`. The SQL compiler,
 | Interface | Alpha support |
 | --- | --- |
 | Workers | Compiled Rust/Wasm gateway, compatibility date 2026-10-23. Private Cloudflare service binding. No Rust tools needed for consumers. |
+| [Read-only reports](../gateway/README.md#read-only-reports-on-one-database) | Give one private Worker a single D1 database and a list of readable tables. Every caller receives the same access. Read-only and tenant configurations require separate deployments. |
 | D1 | `prepare`, positional `bind`, `all`, `run`, `first`, `raw`, `batch` and `withSession`. Binary values and duplicate positional column names supported. Global-only `exec`. No `dump`. |
 | Drizzle | Optional peer `drizzle-orm@0.45.4`, official `drizzle-orm/d1` driver. Queries, relationships, prepared statements, returning rows, batches and conflict updates within the SQL subset. |
 | Shards | Static map to shared or dedicated D1 databases. Same tenant-aware schema on every shard. One tenant per binding instance. App supplies IDs and enforces membership. |
@@ -49,13 +50,17 @@ The Drizzle helpers are also available from `d1works/drizzle`. The SQL compiler,
 
 ## Gateway SQL and isolation
 
+The read-only Gateway accepts a single supported `SELECT` per statement. It checks all referenced tables, including joins, subqueries, compound queries and common table expressions. It rejects the entire batch if any statement fails the check. It denies writes, schema changes, `exec` and unsupported SQL with `PERMISSION_DENIED`.
+
+In a read-only project, specify `database` and `permissions.read` in `d1works.json`. List ordinary application tables with lowercase names. Do not list SQL views, virtual tables, migration ledgers or tables with a `tenant_id` column. The Gateway passes accepted queries to D1 without adding row filters. The application can read all columns of each listed table.
+
 Tenant reads cover positional parameters, joins, subqueries, nonrecursive top-level CTEs, common aggregates and window expressions. Writes cover multi-row values, updates, deletes, returning and common conflict clauses. The parser restricts functions, schema qualifiers, hidden columns and CTE shadowing. Tenant DDL, PRAGMA, write subqueries, write CTEs, REPLACE and UPDATE FROM are unavailable. Use a separate migration process.
 
 Allow at most 99 application parameters in a scoped statement and 100,000 bytes after rewriting. Physical metadata such as database size, last row ID and revision gaps can reflect shard-wide activity. A tenant binding does not provide complete metadata isolation. Keep large result sets paginated.
 
 Each batch belongs to one client or one session. Start with `withSession('first-primary')` when the first read must use the primary. Resume a bookmark only on its originating tenant and shard. Discard bookmarks after a move. A batch is atomic within one D1 database.
 
-A tenant gateway rejects requests without a tenant. A separate global gateway accepts only the unscoped `d1works(env.GLOBAL)` client. Both ends require protocol version 1. Deploy matching client and gateway versions together. A rejected or lost response may follow an executed write. Use idempotent operations where retries matter.
+A tenant gateway rejects requests without a tenant. Both the read-only and global gateways reject tenant selection. Use `d1works(env.REPORTS)` for a read-only binding. An unrestricted `d1works(env.GLOBAL)` service also allows writes and `exec`. Both ends require protocol version 1. Deploy matching client and gateway versions together. A rejected or lost response may follow an executed write. Use idempotent operations where retries matter.
 
 ## Gateway errors
 
@@ -64,6 +69,7 @@ The raw client surfaces a `D1WorksError` with a `code` for gateway errors. Drizz
 | Code | Meaning |
 | --- | --- |
 | `SCOPE_MISMATCH` | Wrong gateway mode or session shard |
+| `PERMISSION_DENIED` | The read-only Gateway rejected a statement or an entire batch. Check the permitted tables and the SQL subset. |
 | `UNKNOWN_TENANT` | Missing or inactive placement |
 | `SCHEMA_MISMATCH` | Invalid table metadata or incompatible registry schema version |
 | `UNSUPPORTED_SQL` | Outside the scoped SQL subset |

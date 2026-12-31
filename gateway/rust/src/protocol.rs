@@ -46,17 +46,10 @@ struct Query {
 impl Query {
     async fn run(mut self, env: &Env) -> Result<Response> {
         use Operation::*;
-        let scope = if self.tenant.is_some() {
-            "tenant"
-        } else {
-            "global"
-        };
-        if !env
+        let scope = env
             .var("D1WORKS_SCOPE")
-            .is_ok_and(|v| v.to_string() == scope)
-        {
-            return Err(Error::from("Gateway scope mismatch"));
-        }
+            .map_err(|_| "Gateway scope mismatch")?
+            .to_string();
         if self.statements.is_empty() || (self.method != Batch && self.statements.len() != 1) {
             return Err(Error::from("Expected one statement or a nonempty batch"));
         }
@@ -81,9 +74,20 @@ impl Query {
                 "exec requires unbound global SQL without a session",
             ));
         }
-        let binding = match &self.tenant {
-            Some(tenant) => routing::scope(env, tenant, &mut self.statements).await?,
-            None => "DB".into(),
+        let binding = match (scope.as_str(), self.tenant.as_deref()) {
+            ("tenant", Some(tenant)) => routing::scope(env, tenant, &mut self.statements).await?,
+            ("read-only", None) => {
+                if self.method == Exec {
+                    return Err(routing::DENIED.into());
+                }
+                let config = env
+                    .var("D1WORKS_READ_TABLES")
+                    .map_err(|_| routing::INVALID_READ)?;
+                routing::check_reads(&config.to_string(), &self.statements)?;
+                "DB".into()
+            }
+            ("global", None) if env.var("D1WORKS_READ_TABLES").is_err() => "DB".into(),
+            _ => return Err("Gateway scope mismatch".into()),
         };
         // A bookmark belongs to one physical database even if the logical tenant moves.
         let session = match (self.tenant.as_ref(), self.session.as_deref()) {
@@ -135,6 +139,8 @@ fn code(err: &Error) -> &'static str {
     };
     match message.as_str() {
         VERSION_ERROR => "VERSION_MISMATCH",
+        routing::DENIED => "PERMISSION_DENIED",
+        routing::INVALID_READ => "INVALID_CONFIG",
         "Gateway scope mismatch" | "Session bookmark belongs to a different shard" => {
             "SCOPE_MISMATCH"
         }
@@ -181,13 +187,18 @@ pub async fn handle(req: Request, env: &Env) -> Result<Response> {
     let mut response = match dispatch(req, env).await {
         Ok(response) => response,
         Err(err) => {
+            let code = code(&err);
             let mut body = json!({
-                "code": code(&err), "error": err.to_string().trim_start_matches("Error: ")
+                "code": code, "error": err.to_string().trim_start_matches("Error: ")
             });
             if let Some(cause) = err.source() {
                 body["cause"] = json!(cause.to_string().trim_start_matches("Error: "));
             }
-            Response::from_json(&body)?.with_status(400)
+            Response::from_json(&body)?.with_status(if code == "PERMISSION_DENIED" {
+                403
+            } else {
+                400
+            })
         }
     };
     response.headers_mut().set(VERSION_HEADER, VERSION)?;

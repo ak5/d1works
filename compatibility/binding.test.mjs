@@ -57,6 +57,17 @@ test('D1 binding matches native results, counters, errors, rollback, blobs and s
     assert.deepEqual(await exercise(d1works(gateway)), expected)
   }))
 
+test('missing and conflicting read settings never grant unrestricted database access', async () => {
+  for (const [databaseVars, code] of [
+    [{ D1WORKS_SCOPE: 'read-only' }, 'INVALID_CONFIG'],
+    [{ D1WORKS_SCOPE: 'global', D1WORKS_READ_TABLES: '["documents"]' }, 'SCOPE_MISMATCH'],
+  ]) {
+    await withDatabases(async ({ gateway }) => {
+      await assert.rejects(d1works(gateway).prepare('SELECT 1').first(), { code })
+    }, { databaseVars })
+  }
+})
+
 test('tenant scope cannot change or fall back to global, including in a batch', async () => {
   const sent = []
   const gateway = { fetch: async (_, init) => {

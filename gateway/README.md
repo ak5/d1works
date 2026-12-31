@@ -1,22 +1,35 @@
 # D1Works Gateway
 
-**Route D1 queries by tenant through a private Cloudflare Worker.**
+**Control how your Workers access Cloudflare D1.**
 
 [![Build and tests](https://github.com/ak5/d1works/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/ak5/d1works/actions/workflows/check.yml) [![MIT license](https://img.shields.io/badge/license-MIT-5960ba)](../LICENSE)
 
-[Install](#install) · [Shipping example](#try-the-shipping-queue) · [Drizzle](#query-the-same-table-with-drizzle) · [Roadmap](#roadmap)
+[Install](#install) · [Read-only reports](#read-only-reports-on-one-database) · [Tenant routing](#try-the-shipping-queue) · [Roadmap](#roadmap)
 
-Select a tenant once. The Gateway chooses its D1 database and adds tenant filters to [supported SQL](../compatibility/README.md#gateway-sql-and-isolation). Several tenants can share a database. You can also give a tenant its own database.
+Your billing dashboard needs token totals. The same database contains the full text of customer requests. How do you give the dashboard access to the totals alone?
+
+Give the dashboard a [service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) to a private Gateway. Give the Gateway the D1 binding. The Gateway checks each statement against the permissions you deploy.
 
 ```ts
 import { d1works } from 'd1works-gateway'
 
-const store = d1works(env.GATEWAY, { tenant: authorizedStoreId })
-const order = await store.prepare('SELECT status FROM orders WHERE order_no = ?').bind(1042).first()
+const reports = d1works(env.REPORTS)
+const totals = await reports.prepare(
+  'SELECT model, calls, input_tokens FROM daily_usage WHERE day = ? ORDER BY model',
+).bind('2026-12-01').all()
 ```
 
+Use plain SQL or the standard Drizzle D1 driver. Choose one of these configurations for each Gateway.
+
+| Configuration | What the application can do | Example |
+| --- | --- | --- |
+| [Read-only](#read-only-reports-on-one-database) | Read selected tables in one database. No tenant keys are required. | Finance can see daily token totals. It cannot read the prompt text or change the totals. |
+| [Tenant routing](#try-the-shipping-queue) | Select a tenant once. The Gateway chooses its database and adds tenant filters to [supported queries](../compatibility/README.md#gateway-sql-and-isolation). | A warehouse claims order 1042 for one store. Another store can have the same order number. |
+
+Both configurations work independently of [D1Works](../README.md). D1Works can maintain the summary tables. The Gateway controls access to them.
+
 > [!IMPORTANT]
-> **Alpha.** Use synthetic data. Keep the service private. A trusted caller can select any configured tenant. Your app must authenticate the user and authorize the tenant. Never accept SQL from end users. Read the [trust boundary](../SECURITY.md#trust-boundary).
+> **Alpha.** Use synthetic data and trusted application code. Keep the Gateway private. Authenticate users in your app and check their access. Never forward SQL from users or AI models. Read the [trust boundary](../SECURITY.md#trust-boundary).
 
 ## Install
 
@@ -30,13 +43,79 @@ pnpm add /path/to/d1works-gateway-0.1.0-alpha.3.tgz
 
 ## Roadmap
 
-| Capability | Current support | Next step |
+These examples show what we want to build and what you can try in this checkout.
+
+| Use case | Status | How it works |
 | --- | --- | --- |
-| Tenant isolation and shard routing | The private Worker scopes supported SQL. Static maps and an experimental registry select a shard. | Bind tenant access to a verified identity and test denial across tenants. |
-| Row-level policies and permissions | Callers choose a tenant. Gateway protects generated tables from writes. | Add read-only roles and table permissions, then row-level policies. |
-| Cross-shard aggregation | [Explicit aggregates](../compatibility/README.md#explicit-reads-across-tenants) combine results for authorized tenants. | Apply permissions to each shard and define consistency guarantees. |
-| Usage attribution and quotas | Per-tenant budgets are planned. | Attribute D1 row counts to tenants and apply limits to subsequent requests. A completed query can exceed a budget. |
-| Query caching | Applications can use [D1Works snapshots](../integrations/drizzle/timeseries.md#publish-a-disposable-snapshot) separately. | Add opt-in caching with tenant and permission boundaries, freshness limits and invalidation. |
+| Read-only reporting | Alpha | Allow a service to read specific tables. Reject writes and queries that refer to other tables. |
+| Shared and dedicated databases | Alpha | Map several stores to one shard and give a busy store its own shard. An [experimental registry](#global-and-registry-services) can look up the placement at request time. |
+| Reports across databases | Experimental | [Combine counts, sums and averages](../compatibility/README.md#explicit-reads-across-tenants) for an explicit list of authorized tenants. Each tenant gets a separate read. |
+| Permissions by service | Planned | Let billing update invoices and let support read them. Give each service its own rights on the same database. |
+| Row-level access policies | Planned | Use a verified identity to restrict which accounts a support agent can see. Today your app authorizes the tenant. |
+| Usage attribution and quotas | Planned | Show how many rows each customer reads and writes. Refuse subsequent queries when a customer reaches a budget. A query can exceed the remaining budget before D1 reports its cost. |
+| Query caching | Planned | Reuse frequent reports within a freshness limit. Keep results separate by tenant and permissions. Today an app can publish [KV snapshots](../integrations/drizzle/timeseries.md#publish-a-disposable-snapshot) itself. |
+
+## Read-only reports on one database
+
+The [reporting example](../examples/reports) has one D1 database and two Workers. The [dashboard](../examples/reports/index.ts) receives only `env.REPORTS`. The Gateway receives `env.DB`.
+
+The [migration](../examples/reports/migrations/0001_usage.sql) creates three sample calls in `model_calls`. It stores a one-time summary in `daily_usage`. The [Gateway configuration](../examples/reports/d1works.json) gives the dashboard access to that summary.
+
+```json
+{
+  "name": "usage-reports",
+  "database": "00000000-0000-4000-8000-000000000001",
+  "migrations": "migrations",
+  "permissions": { "read": ["daily_usage"] }
+}
+```
+
+### Run the dashboard locally
+
+Copy [examples/reports](../examples/reports) into an empty directory outside this repository. The database ID is for local use only. Run these commands in the copy.
+
+```sh
+pnpm init
+pnpm add /path/to/d1works-gateway-0.1.0-alpha.3.tgz
+pnpm add -D wrangler@4.166.0
+pnpm exec d1works-gateway check
+pnpm exec d1works-gateway generate
+pnpm exec wrangler d1 migrations apply DB --local --config .d1works/read-only.json --persist-to .wrangler/state
+pnpm exec wrangler dev --local --config wrangler.json --config .d1works/read-only.json --persist-to .wrangler/state --port 0 --inspector-port 0
+```
+
+Open the local URL that Wrangler prints. The dashboard returns two rows.
+
+| Model | Calls | Input tokens |
+| --- | ---: | ---: |
+| large | 1 | 3,200 |
+| small | 2 | 2,000 |
+
+The Gateway rejects `SELECT prompt FROM model_calls` and `DELETE FROM daily_usage` with `PERMISSION_DENIED`. It checks every statement in a batch before the first one runs. Press Ctrl+C to stop the demo.
+
+### Use Drizzle for the same report
+
+Install `drizzle-orm@0.45.4`. Pass the service client to the standard D1 driver.
+
+```ts
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/d1'
+import { d1works } from 'd1works-gateway'
+
+const db = drizzle(d1works(env.REPORTS))
+const day = '2026-12-01'
+const totals = await db.all(sql`
+  SELECT model, calls, input_tokens FROM daily_usage WHERE day = ${day} ORDER BY model
+`)
+```
+
+### Choose which tables to expose
+
+- Each listed table grants access to **every row and column**. Use a separate summary table if the source contains private data.
+- The CLI replays your migrations locally. It rejects unknown tables, SQL views, virtual tables and tables with a `tenant_id` column. Check the deployed schema separately.
+- Each caller with this service binding has the same permissions. Keep raw D1 and [global bindings](#global-and-registry-services) out of the dashboard.
+- Use the [supported SELECT statements](../compatibility/README.md#gateway-sql-and-isolation). Joins and subqueries can only read listed tables. Writes, schema changes and `exec` are disabled.
+- To change access, edit `permissions.read`, run `check` and `generate`, then redeploy the private Worker with `.d1works/read-only.json`. The reporting app cannot choose a role at runtime.
 
 ## Try the shipping queue
 
@@ -210,7 +289,7 @@ The database uses `PRIMARY KEY (tenant_id, order_no)`. Each store supplies its o
 
 ## From application migrations to a gateway
 
-In your own Worker project, [install Gateway](#install). Install Wrangler with `pnpm add -D wrangler@4.166.0`. Choose one starting point.
+For a tenant Gateway, [install Gateway](#install) in your Worker project. Install Wrangler with `pnpm add -D wrangler@4.166.0`. Choose one starting point.
 
 - For a new project, run `pnpm exec d1works-gateway init` to start with the documents migration.
 - If you already have [SQL migrations with tenant keys](#keys-and-visibility), run `pnpm exec d1works-gateway init --migrations ./drizzle`. Replace `./drizzle` with your migration directory.
@@ -305,7 +384,7 @@ Never route requests to both copies at once.
 
 ### Global and registry services
 
-The default Worker binds only the configured shards. To use a separate unscoped service, add a distinct `"global": "GLOBAL_D1_UUID"`, then run `pnpm exec d1works-gateway generate --global`. This emits `.d1works/global.json` for `<name>-global`. Only this service accepts `d1works(env.GLOBAL)`. Keep it out of tenant-only applications.
+The tenant Worker binds only the configured shards. To use a separate unrestricted service, add a distinct `"global": "GLOBAL_D1_UUID"`, then run `pnpm exec d1works-gateway generate --global`. This emits `.d1works/global.json` for `<name>-global`. Keep this binding out of reporting and tenant applications. The deployed service determines permissions. Both read-only and global clients use `d1works(binding)`.
 
 For experimental live routing replace the entire `tenants` property with `"registry": "REGISTRY_D1_UUID"`. Use a dedicated registry database. Apply [global.sql](cli/global.sql) there and populate `shards` and `tenants` separately. Use the tenant migration count from `check` for each verified shard's version. The registry needs no tenant data. Each request or batch adds one D1 lookup. Routing requires an active tenant and a ready shard at that version. The gateway rejects global queries even though it has a registry binding. Adding a Worker binding requires redeployment.
 

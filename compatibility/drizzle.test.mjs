@@ -111,6 +111,21 @@ test('Drizzle D1 driver returns matching rows, relations, decoded types and atom
     assert.deepEqual(await exercise(d1works(gateway)), expected)
   }))
 
+test('Drizzle reads permitted tables and cannot change them or include unlisted relations', () =>
+  withDatabases(async ({ admin, gateway }) => {
+    const writer = drizzle(admin('DB'))
+    await createTables(writer)
+    await seed(writer, 'Ada')
+    const reader = drizzle(d1works(gateway), { schema })
+    const permitted = reader.select().from(documents).where(eq(documents.id, placeholder('id'))).prepare()
+    const first = { id: 1, title: 'Ada', ownerId: 7 }
+    assert.deepEqual(await permitted.get({ id: 1 }), first)
+    const denied = error => (error.cause ?? error).code === 'PERMISSION_DENIED'
+    await assert.rejects(reader.query.documents.findMany({ with: { owner: true } }).execute(), denied)
+    await assert.rejects(reader.update(documents).set({ title: 'edited' }).returning().all(), denied)
+    assert.deepEqual(await writer.select().from(documents).where(eq(documents.id, 1)).get(), first)
+  }, { databaseVars: { D1WORKS_SCOPE: 'read-only', D1WORKS_READ_TABLES: '["documents"]' } }))
+
 test('Drizzle keeps colliding keys and joined owners isolated on one shard', () =>
   withDatabases(async ({ direct, tenant }) => {
     const reference = drizzle(direct)

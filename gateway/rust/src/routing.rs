@@ -18,6 +18,8 @@ type Tables = BTreeMap<String, Vec<String>>;
 const UNSUPPORTED: &str = "Unsupported tenant SQL";
 const INVALID: &str = "Invalid tenant SQL";
 const HIDDEN: &str = "Private tenant column";
+pub const DENIED: &str = "Read permission denied";
+pub const INVALID_READ: &str = "Invalid read permissions";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -510,6 +512,49 @@ impl<'a> Write<'a> {
     }
 }
 
+fn parse<'a>(arena: &'a Bump, input: &'a str) -> Checked<Stmt<'a>> {
+    let mut parser = Parser::new(arena, input.as_bytes());
+    let Some(Cmd::Stmt(command)) = parser.next().map_err(|_| INVALID)? else {
+        return Err(UNSUPPORTED);
+    };
+    if parser.next().map_err(|_| INVALID)?.is_some() {
+        return Err(UNSUPPORTED);
+    }
+    Ok(command)
+}
+
+// Check the entire batch before preparing any statement against D1.
+pub fn check_reads(config: &str, statements: &[Statement]) -> Checked<()> {
+    let allowed: BTreeSet<String> = serde_json::from_str(config).map_err(|_| INVALID_READ)?;
+    if allowed.is_empty()
+        || allowed.iter().any(|name| {
+            identifier(name).as_ref() != Ok(name)
+                || name.starts_with("sqlite_")
+                || name.starts_with("_cf_")
+                || name.starts_with("_d1works_")
+                || matches!(
+                    name.as_str(),
+                    "d1_migrations" | "__drizzle_migrations" | "__proto__"
+                )
+        })
+    {
+        return Err(INVALID_READ);
+    }
+    for stmt in statements {
+        let input = number(&stmt.sql, stmt.params.len()).map_err(|_| DENIED)?;
+        let arena = Bump::new();
+        let Ok(Stmt::Select(query)) = parse(&arena, &input) else {
+            return Err(DENIED);
+        };
+        let mut read = Read::default();
+        read.select(query).map_err(|_| DENIED)?;
+        if !read.tables.is_subset(&allowed) || !read.ctes.is_disjoint(&allowed) {
+            return Err(DENIED);
+        }
+    }
+    Ok(())
+}
+
 fn rewrite(
     tables: &Tables,
     read_only: &BTreeSet<String>,
@@ -518,13 +563,7 @@ fn rewrite(
 ) -> Checked<()> {
     let input = number(&stmt.sql, stmt.params.len())?;
     let arena = Bump::new();
-    let mut parser = Parser::new(&arena, input.as_bytes());
-    let Some(Cmd::Stmt(command)) = parser.next().map_err(|_| INVALID)? else {
-        return Err(UNSUPPORTED);
-    };
-    if parser.next().map_err(|_| INVALID)?.is_some() {
-        return Err(UNSUPPORTED);
-    }
+    let command = parse(&arena, &input)?;
     let mut check = Read::default();
     if let Stmt::Insert { tbl_name, .. }
     | Stmt::Update { tbl_name, .. }
@@ -682,6 +721,57 @@ mod tests {
         };
         rewrite(&tables, &BTreeSet::new(), "tenant_9", &mut stmt)?;
         Ok(stmt)
+    }
+
+    #[test]
+    fn a_report_can_read_only_listed_tables() {
+        let config = r#"["usage_totals","models"]"#;
+        let statement = |sql: &str| Statement {
+            sql: sql.into(),
+            params: vec![],
+        };
+        let report = statement(
+            "WITH totals AS (SELECT * FROM usage_totals)
+            SELECT sum(t.amount) FROM totals t JOIN MODELS m USING(id)",
+        );
+        assert!(check_reads(config, std::slice::from_ref(&report)).is_ok());
+        for bad in [
+            "",
+            "null",
+            "[]",
+            r#"["*"]"#,
+            r#"["sqlite_schema"]"#,
+            r#"["models","_cf_KV"]"#,
+        ] {
+            assert_eq!(
+                check_reads(bad, std::slice::from_ref(&report)),
+                Err(INVALID_READ)
+            );
+        }
+        for sql in [
+            "SELECT * FROM prompts",
+            "SELECT * FROM usage_totals JOIN prompts USING(id)",
+            "WITH data AS (SELECT * FROM prompts) SELECT * FROM data",
+            "SELECT * FROM usage_totals WHERE EXISTS (SELECT 1 FROM prompts)",
+            "SELECT 1 UNION ALL SELECT id FROM prompts",
+            "SELECT * FROM usage_totals ORDER BY (SELECT id FROM prompts)",
+            "SELECT * FROM main.usage_totals",
+            "SELECT * FROM pragma_table_info('models')",
+            "SELECT changes()",
+            "WITH models AS (SELECT 1) SELECT * FROM models",
+            "SELECT 1; SELECT 2",
+            "UPDATE usage_totals SET amount = 2 RETURNING *",
+            "INSERT INTO usage_totals VALUES(1)",
+            "DELETE FROM models",
+            "PRAGMA table_info(models)",
+            "DROP TABLE models",
+        ] {
+            assert_eq!(
+                check_reads(config, &[statement("SELECT 1"), statement(sql)]),
+                Err(DENIED),
+                "{sql}"
+            );
+        }
     }
 
     #[test]

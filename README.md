@@ -6,13 +6,15 @@
 
 [![Build and tests on main][checks-badge]][checks] [![Latest GitHub release][release-badge]][release] [![Cloudflare D1][d1-badge]][d1] [![Supported Drizzle version][drizzle-badge]][drizzle] [![MIT license][license-badge]][license]
 
-[Install](#install) · [Gateway](gateway/README.md) · [Examples](#materialized-views) · [Benchmarks](#benchmarks) · [Contribute](CONTRIBUTING.md)
+[Install](#install) · [Examples](#materialized-views) · [Gateway](#d1works-gateway) · [Benchmarks](#benchmarks) · [Contribute](CONTRIBUTING.md)
 
 </div>
 
 D1Works adds materialized views, time buckets and row history to Cloudflare D1. You can also choose a database for each request. Your Worker calls D1 directly, with plain SQL or the standard Drizzle driver.
 
 Import one feature at a time. The optional [SQL compiler](cli/direct.md) turns declarations and queries into ordinary SQLite SQL before deployment. D1 runs the triggers when the data changes.
+
+Need to control which data another Worker can read? [D1Works Gateway](#d1works-gateway) is a separate private Worker. It works with a single D1 database or several shards.
 
 | Feature | Example |
 | --- | --- |
@@ -31,7 +33,7 @@ Choose the package that fits your app. You can use either one alone or install b
 | Package | Use it when | CLI and configuration |
 | --- | --- | --- |
 | **D1Works** (`d1works`) | Your Worker uses its own D1 bindings. You need summaries, history, time buckets or shard selection. | `d1works` reads `d1works.config.ts` or `.mjs`. |
-| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Your app selects a tenant once. A private Worker chooses the database and adds tenant filters. | `d1works-gateway` reads `d1works.json`. |
+| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Give a service read-only access to selected tables. Or route tenant queries and add row filters automatically. | `d1works-gateway` reads `d1works.json`. |
 
 The split packages are available from this checkout. The [published alpha.2 archive](https://github.com/ak5/d1works/tree/v0.1.0-alpha.2#install) has its own instructions. Use Node.js 22.18 or later for the CLIs.
 
@@ -193,7 +195,26 @@ const claimed = await store.prepare(`
 
 For data you can distribute by key, use `shard({ key: productId })`. Rendezvous hashing gives the same answer for the same key and binding names. Adding, removing or renaming bindings can change the answer. Plan the data move before changing the configuration. D1Works leaves existing rows in place.
 
-For automatic tenant filters, use [D1Works Gateway](gateway/README.md#try-the-shipping-queue). Authorize the store in your app first. The Gateway client works with the same Drizzle driver.
+## D1Works Gateway
+
+**Can a cost dashboard show token usage without access to the prompts?**
+
+Yes. Give the dashboard a service binding to a [read-only Gateway](gateway/README.md#read-only-reports-on-one-database). Give only the Gateway a D1 binding. In its configuration, allow reads from `daily_usage`. The dashboard can now query the summary on a single database.
+
+```ts
+import { d1works } from 'd1works-gateway'
+
+const reports = d1works(env.REPORTS)
+const totals = await reports.prepare(
+  'SELECT model, calls, input_tokens FROM daily_usage WHERE day = ? ORDER BY model',
+).bind('2026-12-01').all()
+```
+
+The Gateway rejects writes and reads from the underlying `model_calls` table. [Run the reporting example](gateway/README.md#read-only-reports-on-one-database) with plain SQL or use the same binding with Drizzle.
+
+**Can the shipping app omit the tenant filter?**
+
+Use a separate [tenant Gateway](gateway/README.md#try-the-shipping-queue). Authorize the store in your app first. The Gateway selects the shard and adds the tenant filter to supported SQL.
 
 ```ts
 import { d1works } from 'd1works-gateway'
@@ -201,6 +222,8 @@ import { drizzle } from 'drizzle-orm/d1'
 
 const db = drizzle(d1works(env.GATEWAY, { tenant: storeId }))
 ```
+
+The [Gateway roadmap](gateway/README.md#roadmap) covers permissions for different services, row-level policies, usage budgets and query caching. These are planned features.
 
 ## Benchmarks
 

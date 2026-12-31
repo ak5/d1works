@@ -14,9 +14,9 @@ const wrangler = resolve('node_modules/.bin/wrangler')
 const core = read('package.json'), gateway = read('gateway/package.json')
 const remote = process.argv.includes('--remote')
 const [only, archive] = process.argv.slice(2).filter(arg => arg !== '--remote')
-const profiles = only ? [only] : ['core', 'gateway', 'both']
-if (!profiles.every(p => ['core', 'gateway', 'both'].includes(p)) || (archive && only === 'both'))
-  throw new Error('Use [core|gateway|both] [single archive path or URL] [--remote]')
+const profiles = only === 'gateway' ? ['gateway', 'reader'] : only ? [only] : ['core', 'gateway', 'reader', 'both']
+if (!profiles.every(p => ['core', 'gateway', 'reader', 'both'].includes(p)) || (archive && only === 'both'))
+  throw new Error('Use [core|gateway|reader|both] [single archive path or URL] [--remote]')
 
 function artifact(pkg) {
   if (archive) return archive.startsWith('https://') ? archive : resolve(archive)
@@ -32,14 +32,14 @@ for (const profile of profiles) {
   for (const typed of [false, true]) {
     const cwd = mkdtempSync(join(tmpdir(), 'd1works-consumer-'))
     try {
-      await verify(cwd, packages, inputs, typed)
+      await verify(cwd, packages, inputs, typed, profile === 'reader')
     } finally {
       rmSync(cwd, { recursive: true, force: true })
     }
   }
 }
 
-async function verify(cwd, packages, inputs, typed) {
+async function verify(cwd, packages, inputs, typed, reader) {
   const direct = packages.includes(core), routed = packages.includes(gateway)
   const prompts = direct && routed && typed
   const path = file => join(cwd, file)
@@ -98,7 +98,7 @@ async function verify(cwd, packages, inputs, typed) {
     bundle: true, minify: true, write: false, metafile: true })
   assert.ok(!Object.keys(bundle.metafile.inputs).some(key => /\.(wasm|sql)$|\/cli\/|sqlite3-parser/.test(key)))
   const bytes = bundle.outputFiles[0].contents
-  const label = packages.map(p => p.name).join(' + ') + (typed ? ' with Drizzle' : ' without Drizzle')
+  const label = packages.map(p => p.name).join(' + ') + (reader ? ' read-only' : '') + (typed ? ' with Drizzle' : ' without Drizzle')
   console.log(label, 'client bytes', bytes.length, 'gzip', gzipSync(bytes).length)
 
   const name = 'd1wp-' + crypto.randomUUID()
@@ -121,23 +121,30 @@ async function verify(cwd, packages, inputs, typed) {
     write('wrangler.json', settings)
     if (direct) run(wrangler, 'd1', 'migrations', 'apply', 'DB', ...location)
     if (routed) {
-      const { config } = cli(gateway, 'init', ...(prompts ? ['--migrations', 'prompts/migrations'] : []))
-      const project = read(config)
-      project.name = name + '-gateway'
-      project.shards.SHARD_001 = database.database_id
-      writeFileSync(config, JSON.stringify(project))
+      const service = name + '-gateway'
+      if (reader) {
+        cpSync('examples/reports/migrations', path('migrations'), { recursive: true })
+        write('d1works.json', { ...read('examples/reports/d1works.json'), name: service, database: database.database_id })
+      } else {
+        const { config } = cli(gateway, 'init', ...(prompts ? ['--migrations', 'prompts/migrations'] : []))
+        const project = read(config)
+        project.name = service
+        project.shards.SHARD_001 = database.database_id
+        writeFileSync(config, JSON.stringify(project))
+      }
       const check = cli(gateway, 'check')
       const generated = cli(gateway, 'generate')
       assert.equal(check.fingerprint, generated.fingerprint)
       const options = read(generated.config)
       assert.equal(options.workers_dev, false)
       assert.equal(options.preview_urls, false)
-      assert.deepEqual(options.d1_databases.map(row => row.binding), ['SHARD_001'])
+      const binding = reader ? 'DB' : 'SHARD_001'
+      assert.deepEqual(options.d1_databases.map(row => row.binding), [binding])
       const wasm = readFileSync(path('.d1works/worker/index_bg.wasm'))
       for (const value of ['/Users/', '/home/', '/build/Projects/', '/private/tmp/', 'D1WORKS_BENCH'])
         assert.equal(wasm.includes(value), false, value)
-      run(wrangler, 'd1', 'migrations', 'apply', 'SHARD_001', ...location, '--config', generated.config)
-      settings.services = [{ binding: 'GATEWAY', service: project.name, remote }]
+      run(wrangler, 'd1', 'migrations', 'apply', binding, ...location, '--config', generated.config)
+      settings.services = [{ binding: 'GATEWAY', service, remote }]
       write('wrangler.json', settings)
       workerConfig = generated.config
       run(wrangler, 'deploy', ...(remote ? [] : ['--dry-run']), '--config', workerConfig)
@@ -160,7 +167,9 @@ async function verify(cwd, packages, inputs, typed) {
         assert.deepEqual(rows, [{ bucket: 0, price: 20 }, { bucket: 300, price: 40 }])
         assert.equal(await db.prepare('SELECT count(*) FROM prices__history').first('count(*)'), 3)
       }
-      if (routed) {
+      if (reader) {
+        await verifyReader(app, GATEWAY, typed)
+      } else if (routed) {
         for (const tenant of ['a', 'b']) {
           const raw = app.d1works(GATEWAY, { tenant })
           if (prompts) {
@@ -180,7 +189,7 @@ async function verify(cwd, packages, inputs, typed) {
     } finally {
       await proxy.dispose()
     }
-    const table = prompts ? 'inference_runs' : routed ? 'documents' : 'prices'
+    const table = reader ? 'daily_usage' : prompts ? 'inference_runs' : routed ? 'documents' : 'prices'
     const [check] = JSON.parse(run(wrangler, 'd1', 'execute', 'DB', ...location, '--json',
       '--command', 'SELECT count(*) AS n FROM ' + table))
     assert.deepEqual(check.results, [{ n: routed ? 2 : 3 }])
@@ -200,6 +209,31 @@ async function verify(cwd, packages, inputs, typed) {
   }
 }
 
+async function verifyReader(app, gateway, typed) {
+  const db = app.d1works(gateway)
+  const day = '2026-12-01'
+  const rows = typed
+    ? await app.drizzle(db).all(app.sql`SELECT model, calls, input_tokens FROM daily_usage WHERE day = ${day} ORDER BY model`)
+    : (await db.prepare('SELECT model, calls, input_tokens FROM daily_usage WHERE day = ? ORDER BY model').bind(day).all()).results
+  assert.deepEqual(rows, [
+    { model: 'large', calls: 1, input_tokens: 3200 },
+    { model: 'small', calls: 2, input_tokens: 2000 },
+  ])
+  const denied = { code: 'PERMISSION_DENIED' }
+  await assert.rejects(db.prepare('SELECT prompt FROM model_calls').first(), denied)
+  await assert.rejects(db.prepare('DELETE FROM daily_usage RETURNING *').all(), denied)
+  await assert.rejects(db.exec('DELETE FROM daily_usage'), denied)
+  await assert.rejects(db.batch([db.prepare('SELECT unknown_column FROM daily_usage'),
+    db.prepare('UPDATE daily_usage SET calls = 0')]), denied)
+  await assert.rejects(app.d1works(gateway, { tenant: 'a' }).prepare('SELECT 1').first(), { code: 'SCOPE_MISMATCH' })
+  const session = db.withSession('first-primary')
+  const [total] = await session.batch([session.prepare('SELECT sum(calls) AS calls FROM daily_usage')])
+  assert.deepEqual(total.results, [{ calls: 3 }])
+  await assert.rejects(session.prepare('SELECT * FROM daily_usage JOIN model_calls USING(day)').raw(), denied)
+  if (typed) await assert.rejects(app.drizzle(db).all(app.sql`SELECT * FROM model_calls`),
+    error => (error.cause ?? error).code === denied.code)
+}
+
 async function localBindings(cwd, id, workerConfig, direct) {
   const compatibilityDate = '2026-10-23'
   const app = { name: 'app', compatibilityDate, modules: true, script: 'export default {}', d1Databases: direct ? { DB: id } : {} }
@@ -210,8 +244,9 @@ async function localBindings(cwd, id, workerConfig, direct) {
       path: join(dir, file), type: file.endsWith('.wasm') ? 'CompiledWasm' : 'ESModule',
     }))
     app.serviceBindings = { GATEWAY: 'gateway' }
+    const { d1_databases, vars } = read(workerConfig)
     workers.push({ name: 'gateway', compatibilityDate, modules, modulesRoot: dir,
-      d1Databases: { SHARD_001: id }, bindings: read(workerConfig).vars })
+      d1Databases: { [d1_databases[0].binding]: id }, bindings: vars })
   }
   const mf = new Miniflare(convertV4MiniflareOptions({
     host: '127.0.0.1', port: 0, resourcePersistencePath: join(cwd, 'state/v3'), workers,

@@ -54,9 +54,9 @@ nice -n 10 pnpm check
 nice -n 10 pnpm test:package
 ```
 
-The first command builds both products, runs the unit and integration tests, packs both archives and runs a combined smoke test. The second installs each archive separately and both together, with and without Drizzle. Each of the six fixtures checks its CLI, application bundle and local D1 results.
+The first command builds both products, runs the unit and integration tests, packs both archives and runs a combined smoke test. The second checks four configurations with and without Drizzle. The eight fixtures cover direct D1, tenant routing, read-only reporting and both products together. Each checks its CLI, application bundle and local D1 results.
 
-Public CI uses no Cloudflare credentials. For a manual hosted check, sign in to Wrangler and set `CLOUDFLARE_ACCOUNT_ID` if needed. Run `nice -n 10 pnpm test:package:remote` with the same archives. Add `core`, `gateway` or `both` to restrict the run to one pair of fixtures.
+Public CI uses no Cloudflare credentials. For a manual hosted check, sign in to Wrangler and set `CLOUDFLARE_ACCOUNT_ID` if needed. Run `nice -n 10 pnpm test:package:remote` with the same archives. Add `core`, `gateway` or `both` to select the packages. The `gateway` tests cover tenant and read-only configurations. Use `reader` to run only the read-only tests.
 
 Each fixture creates a disposable D1 database. Gateway tests also deploy a private Worker. The test uses remote bindings, checks the results through a separate Wrangler process and deletes the resources. This can incur charges. If the test stops early, check the printed name and the Worker with the same name plus `-gateway`.
 

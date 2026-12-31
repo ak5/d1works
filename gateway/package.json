@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "description": "A private Cloudflare Worker for tenant-scoped queries and routing across D1 databases.",
+  "description": "A private Cloudflare Worker for read-only table access, tenant filters and routing across D1 databases.",
   "license": "MIT",
   "repository": {
     "type": "git",

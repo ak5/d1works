@@ -34,24 +34,30 @@ export function readProject(config) {
   return { ...project, migrations: resolve(dirname(config), project.migrations) }
 }
 
-export function wrangler(name, d1_databases, routes, main = 'worker/index.js') {
+export function tenantVars(routes) {
+  const encoded = JSON.stringify(routes)
+  check(Buffer.byteLength(encoded) <= 5000, routes.tenants
+    ? 'Route map exceeds the Worker variable limit. Use a registry (--registry for local fleets)'
+    : 'Schema metadata exceeds the Worker variable limit')
+  return { D1WORKS_SCOPE: 'tenant', D1WORKS_ROUTES: encoded }
+}
+
+export function wrangler(name, d1_databases, vars, main = 'worker/index.js') {
   check(typeof name === 'string' && /^[a-z][a-z0-9-]{0,62}$/.test(name), 'Use a lowercase Worker name of 1–63 characters')
-  const vars = { D1WORKS_SCOPE: routes ? 'tenant' : 'global' }
-  if (routes) {
-    const encoded = JSON.stringify(routes)
-    check(Buffer.byteLength(encoded) <= 5000, routes.tenants
-      ? 'Route map exceeds the Worker variable limit. Use a registry (--registry for local fleets)'
-      : 'Schema metadata exceeds the Worker variable limit')
-    vars.D1WORKS_ROUTES = encoded
-  }
   check(Buffer.byteLength(JSON.stringify({ d1_databases, vars })) <= 1_000_000, 'Worker binding metadata exceeds 1 MB')
   return { name, main, compatibility_date: '2026-10-23', workers_dev: false, preview_urls: false, d1_databases, vars }
 }
 
 export async function project(command, config, global) {
-  const { name, shards, tenants, migrations, registry, global: globalId, ...unknown } = readProject(config)
+  const { name, shards, tenants, migrations, registry, global: globalId, database: id, permissions, ...unknown } = readProject(config)
   check(!Object.keys(unknown).length, 'Unknown configuration fields: ' + Object.keys(unknown).join(', '))
-  check(record(shards) && Object.keys(shards).length, 'Expected at least one shard')
+  const reader = id !== undefined || permissions !== undefined
+  if (reader) {
+    check(!global && [shards, tenants, registry, globalId].every(v => v === undefined),
+      'Read permissions require a separate project without tenant routes or global access')
+    check(record(permissions) && Object.keys(permissions).length === 1
+      && Array.isArray(permissions.read) && permissions.read.length, 'Set permissions.read to a nonempty list of tables')
+  } else check(record(shards) && Object.keys(shards).length, 'Expected at least one shard')
   const seen = new Set()
   function database(binding, id) {
     check(typeof id === 'string' && uuid.test(id), 'Expected D1 UUID for ' + binding)
@@ -61,14 +67,14 @@ export async function project(command, config, global) {
     return { binding, database_id }
   }
   const out = join(dirname(config), '.d1works')
-  const databases = Object.entries(shards).map(([binding, id]) => {
-    check(/^SHARD_\d+$/.test(binding), 'Invalid shard binding: ' + binding)
+  const databases = Object.entries(reader ? { DB: id } : shards).map(([binding, id]) => {
+    check(reader || /^SHARD_\d+$/.test(binding), 'Invalid shard binding: ' + binding)
     return { ...database(binding, id), migrations_dir: relative(out, migrations) || '.' }
   })
   if (registry !== undefined) {
     check(tenants === undefined, 'Set either tenants or registry')
     databases.push(database('DB', registry))
-  } else {
+  } else if (!reader) {
     check(record(tenants), 'Expected a tenants map or registry UUID')
     for (const [tenant, binding] of Object.entries(tenants)) {
       check(/^[A-Za-z0-9_-]{1,128}$/.test(tenant), 'Invalid tenant ID: ' + tenant)
@@ -77,16 +83,23 @@ export async function project(command, config, global) {
   }
   const admin = globalId === undefined ? undefined : database('DB', globalId)
   check(!global || admin, 'Set a separate global D1 UUID for --global')
-  const schema = await discover(migrations)
+  const schema = await discover(migrations, permissions?.read)
   if (schema.nested) for (const db of databases) {
     if (db.migrations_dir) db.migrations_pattern = db.migrations_dir + '/*/migration.sql'
   }
   const { tables, readOnly, fingerprint } = schema
   const version = schema.migrations.length
-  const routes = { tables, readOnly, ...(registry ? { registryVersion: version } : { tenants }) }
-  const tenantConfig = wrangler(name, databases, routes)
-  const globalConfig = admin && wrangler(name + '-global', [admin])
-  const selected = global ? globalConfig : tenantConfig
+  let vars
+  if (reader) {
+    const encoded = JSON.stringify(readOnly)
+    check(Buffer.byteLength(encoded) <= 5000, 'Read permissions exceed the Worker variable limit')
+    vars = { D1WORKS_SCOPE: 'read-only', D1WORKS_READ_TABLES: encoded }
+  } else {
+    vars = tenantVars({ tables, readOnly, ...(registry ? { registryVersion: version } : { tenants }) })
+  }
+  const primary = wrangler(name, databases, vars)
+  const globalConfig = admin && wrangler(name + '-global', [admin], { D1WORKS_SCOPE: 'global' })
+  const selected = global ? globalConfig : primary
   const report = { name: selected.name, scope: selected.vars.D1WORKS_SCOPE,
     databases: selected.d1_databases.map(d => d.binding), version, tables, readOnly, fingerprint }
   if (command === 'check') return report
@@ -96,7 +109,7 @@ export async function project(command, config, global) {
   for (const file of ['index.js', 'index_bg.js', 'index_bg.wasm', 'package.json', 'snippets']) {
     cpSync(new URL('../rust/build/' + file, import.meta.url), join(out, 'worker', file), { recursive: true })
   }
-  const output = join(out, global ? 'global.json' : 'wrangler.json')
+  const output = join(out, global ? 'global.json' : reader ? 'read-only.json' : 'wrangler.json')
   writeFileSync(output, json(selected), { mode: 0o600 })
   return { ...report, config: output }
 }

@@ -9,7 +9,7 @@ const version = '1'
 
 export type D1WorksErrorCode = 'VERSION_MISMATCH' | 'SCOPE_MISMATCH' | 'UNKNOWN_TENANT'
   | 'SCHEMA_MISMATCH' | 'LIMIT_EXCEEDED' | 'UNSUPPORTED_SQL' | 'INVALID_CONFIG'
-  | 'INVALID_REQUEST' | 'D1_ERROR'
+  | 'PERMISSION_DENIED' | 'INVALID_REQUEST' | 'D1_ERROR'
 
 export class D1WorksError extends Error {
   constructor(readonly code: D1WorksErrorCode, message: string, cause?: string) {

@@ -17,7 +17,7 @@ export const tables = {
   prompts__history: ['id', 'content', '_revision', '_recorded_at', '_operation'],
 }
 
-export async function openDatabases({ shards = 2, benchmark = false, registry = benchmark, schema, packaged } = {}) {
+export async function openDatabases({ shards = 2, benchmark = false, registry = benchmark, schema, packaged, databaseVars } = {}) {
   const cloud = !!packaged
   const worker = cloud ? resolve(packaged.gateway.main, '..') : resolve(root, 'gateway/rust/build')
   const names = Array.from({ length: shards }, (_, i) => 'SHARD_' + String(i + 1).padStart(3, '0'))
@@ -31,7 +31,7 @@ export async function openDatabases({ shards = 2, benchmark = false, registry = 
   const services = { GATEWAY: 'gateway', GLOBAL: 'global' }
   const base = { compatibilityDate, modulesRoot: worker, modules }
   const workers = [
-    { ...base, name: 'global', d1Databases: { DB: 'DB' }, bindings: packaged?.global.vars ?? { D1WORKS_SCOPE: 'global' } },
+    { ...base, name: 'global', d1Databases: { DB: 'DB' }, bindings: databaseVars ?? packaged?.global.vars ?? { D1WORKS_SCOPE: 'global' } },
     { ...base, name: 'gateway', d1Databases: Object.fromEntries(names.map(key => [key, key])),
       bindings: packaged?.gateway.vars ?? { D1WORKS_SCOPE: 'tenant', D1WORKS_ROUTES: JSON.stringify({ tenants, ...routes }) } },
   ]

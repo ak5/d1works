@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { applyMigrations, manifest } from '../dist/cli/migrate.mjs'
-import { init, project, readProject, wrangler } from './project.mjs'
+import { init, project, readProject, tenantVars, wrangler } from './project.mjs'
 import { discover, inspect } from './schema.mjs'
 
 const globalPlan = await manifest(readFileSync(new URL('global.sql', import.meta.url), 'utf8'))
@@ -59,8 +59,8 @@ export async function cli(args) {
   })
   if (values.help || !command) return {
     usage: 'd1works-gateway <command> [--config d1works.json]',
-    init: 'Create a project and sample migration or use --migrations <directory>',
-    check: 'Validate the tenant schema, D1 bindings and routes',
+    init: 'Create a tenant project and sample migration or use --migrations <directory>',
+    check: 'Validate migrations, D1 bindings and read permissions or tenant routes',
     generate: 'Copy the private Worker and generate Wrangler configuration',
     local: 'migrate:global, shard:create, tenant:create <id>, migrate:all, migrate:status, routes. See the fleet guide.',
   }
@@ -177,7 +177,7 @@ export async function cli(args) {
         check(row, `Missing D1 UUID for ${binding}`)
         return { binding, ...row }
       })
-      return wrangler('d1works-gateway', d1_databases, routes,
+      return wrangler('d1works-gateway', d1_databases, tenantVars(routes),
         fileURLToPath(new URL('../rust/build/index.js', import.meta.url)))
     }
     if (command === 'tenant:list') return all('SELECT * FROM tenants ORDER BY tenant_id')

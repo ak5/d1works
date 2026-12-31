@@ -21,6 +21,45 @@ function setup(t) {
   return { dir, run, config, save: settings => writeFileSync(config, JSON.stringify(settings)) }
 }
 
+test('read permissions expose only named ordinary tables from a single database', async t => {
+  const { dir, run, save } = setup(t)
+  const migrations = join(dir, 'migrations')
+  mkdirSync(migrations)
+  writeFileSync(join(migrations, '001.sql'), `
+    CREATE TABLE daily_usage(day TEXT, input_tokens INTEGER);
+    CREATE TABLE model_calls(prompt TEXT);
+    CREATE VIEW call_text AS SELECT prompt FROM model_calls;
+    CREATE TABLE pooled(TENANT_ID TEXT, data TEXT);`)
+  const settings = { name: 'usage-reports', database: crypto.randomUUID(), migrations,
+    permissions: { read: ['daily_usage'] } }
+  save(settings)
+  const checked = await run('check')
+  assert.equal(checked.scope, 'read-only')
+  assert.deepEqual(checked.tables, { daily_usage: ['day', 'input_tokens'] })
+  assert.equal(existsSync(join(dir, '.d1works')), false)
+  const generated = await run('generate')
+  const cfg = read(generated.config)
+  assert.equal(generated.fingerprint, checked.fingerprint)
+  assert.deepEqual(cfg.vars, { D1WORKS_SCOPE: 'read-only', D1WORKS_READ_TABLES: '["daily_usage"]' })
+  assert.deepEqual(cfg.d1_databases, [{ binding: 'DB', database_id: settings.database, migrations_dir: '../migrations' }])
+  assert.equal(cfg.workers_dev, false)
+  assert.equal(cfg.preview_urls, false)
+  await assert.rejects(run('generate', '--global'), /separate project/)
+  for (const change of [
+    { database: undefined }, { permissions: undefined }, { permissions: { read: ['daily_usage'], write: [] } },
+    { shards: {} }, { tenants: {} }, { registry: settings.database }, { global: settings.database },
+  ]) {
+    save({ ...settings, ...change })
+    await assert.rejects(run('generate'), /D1 UUID|permissions.read|separate project/)
+  }
+  for (const list of [null, 'daily_usage', [], ['*'], [42], ['unknown'], ['call_text'], ['pooled'],
+    ['daily_usage', 'daily_usage'], ['daily_usage', 'sqlite_schema'], ['__proto__']]) {
+    save({ ...settings, permissions: { read: list } })
+    await assert.rejects(run('generate'), /permissions.read|permission|identifier|tenant routing/i)
+  }
+  assert.deepEqual(read(generated.config), cfg)
+})
+
 test('config keeps tenant and global grants separate and never edits existing migrations', async t => {
   const { dir, run, config, save } = setup(t)
   const custom = join(dir, 'custom')
