@@ -36,7 +36,7 @@ import { install } from './queries'
 await install(env.DB)
 ```
 
-The migration creates a history table for prompts and an hourly summary table for calls. It also creates triggers to keep both tables up to date.
+The migration creates a history table for prompts and an hourly summary table for calls. It also creates triggers to keep both tables up to date. If you manage schema changes with Wrangler or Drizzle Kit, you can [generate a migration](../../cli/direct.md#drizzle) in place of calling `install`.
 
 ### Record a model call
 
@@ -82,7 +82,7 @@ The [example](../../examples/token-usage/queries.ts) uses `mode: 'immediate'`. C
 - **Immediate** updates the count and sum inside each write. If a correction moves a call to another hour, D1 updates both hours.
 - **Deferred** marks changed hours for a later refresh. Until then, reads calculate those hours from the original calls. Find pending hours with `SELECT series, bucket FROM hourly_tokens WHERE dirty = 1`.
 
-If you select deferred updates, refresh one prompt and hour at a time. Use an exact hour boundary.
+For deferred updates, call `await hourlyTokens.refreshPending(env.DB, 12)` from your [scheduled handler](../../cli/direct.md#drizzle). To refresh one specific prompt and hour, use an exact hour boundary.
 
 ```ts
 import { hourlyTokens } from './queries'
@@ -107,9 +107,9 @@ The [local benchmark](../../results/extensions.json) uses 1,440 indexed minute s
 | --- | ---: | ---: |
 | Source table only | 2,880 | 2,880 |
 | Immediate | 4,320 | 49 |
-| Deferred, before refresh | 2,904 | 1,535 |
+| Deferred, before refresh | 2,928 | 1,535 |
 
-Refreshing all 24 hours required 2,927 reads and 48 writes. The next deferred report read 49 rows. Measure how often your app writes, corrects and reads the same data before choosing a mode.
+The deferred view indexes pending hours. This added one index write for each of the 24 hours. Refreshing those hours individually required 2,927 reads and 48 writes. The next deferred report read 49 rows. Measure how often your app writes, corrects and reads the same data before choosing a mode.
 
 ## Pooled shards
 
@@ -122,7 +122,7 @@ Queries through the tenant binding use the same `read` method. For deferred upda
 If many readers request the same report, you can cache a snapshot in KV. Use a new generation when the time range, prompt or source data changes.
 
 ```ts
-import { snapshots } from 'd1works'
+import { snapshots } from 'd1works/snapshots'
 
 const cache = snapshots<typeof chart>(env.KV, { tenant: tenantId, view: 'hourly' })
 const generation = await cache.publish(chart, 3600)

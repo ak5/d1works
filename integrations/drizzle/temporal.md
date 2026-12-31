@@ -15,7 +15,7 @@ The application can assign specific revisions to groups of users during a rollou
 ```ts
 import { and, eq, ne } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
-import { history } from 'd1works/drizzle'
+import { history } from 'd1works/temporal'
 import { prompts } from './queries'
 
 const db = drizzle(env.DB)
@@ -48,7 +48,7 @@ Keep the referenced history and index artifacts available. An index ID alone doe
 Use `asOf` to see the state of the table at a recorded time or revision. For example, compare the prompt before and after a rollback.
 
 ```ts
-import { asOf } from 'd1works/drizzle'
+import { asOf } from 'd1works/temporal'
 
 const before = asOf(prompts, { revision: 2 })
 const comparison = await db.select({
@@ -77,7 +77,7 @@ Use the separate [returns example](../../examples/prompts/README.md) for this qu
 
 ```js
 import { and, eq } from 'drizzle-orm'
-import { asOf, validAt } from 'd1works/drizzle'
+import { asOf, validAt } from 'd1works/temporal'
 import { versions } from './index.mjs'
 
 const purchasedAt = Date.parse('2026-11-28T12:00:00Z')

@@ -14,7 +14,7 @@ The local demo uses two databases on your computer. You do not need a Cloudflare
 
 Copy the [shipping example](../examples/shipping) into an empty directory outside the repository. Keep `orders.ts` and the `migrations` directory together. The [migration](../examples/shipping/migrations/0001_orders.sql) creates the orders table and an index for the shipping queue.
 
-In that directory, [install D1Works](../README.md#install) and Wrangler. Tell D1Works where to find the migration.
+In that directory, install the [prebuilt D1Works gateway](../README.md#github-prerelease) and Wrangler. Tell D1Works where to find the migration.
 
 ```sh
 pnpm add -D wrangler@4.166.0

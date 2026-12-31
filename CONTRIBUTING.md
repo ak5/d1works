@@ -2,10 +2,30 @@
 
 Open a pull request against `main`. Use synthetic fixtures and include a regression test for changes to routing, SQL rewriting or extensions. Keep credentials, database IDs and private applications out of the repository. Report possible security issues [privately](SECURITY.md).
 
-Use Node 22.21, pnpm 10.32.1 and Rust 1.99.1. From the repository root, run these commands serially.
+## Direct D1 checks
+
+Use Node 22.21 and pnpm 10.32.1. Run the commands from the repository root. The source build and these tests need no Rust toolchain.
 
 ```sh
 nice -n 10 pnpm install --frozen-lockfile
+nice -n 10 pnpm test:core
+```
+
+This builds the TypeScript library, checks the types and tests each Worker import with esbuild. It also runs the [model call example](examples/token-usage) and applies a generated migration to local D1 with Wrangler.
+
+To test hosted D1, sign in to Wrangler. If you have several accounts, set `CLOUDFLARE_ACCOUNT_ID` to your test account first. The following command creates a temporary database and can incur charges.
+
+```sh
+nice -n 10 pnpm test:core:remote
+```
+
+The [integration test](compatibility/core-compiler.test.mjs) applies the migrations with `--remote`. It uses a [remote D1 binding](https://developers.cloudflare.com/workers/wrangler/api/#getplatformproxy) for Drizzle and raw SQL, then checks the results with a separate `wrangler d1 execute --remote` call. Only the integration test uses hosted D1. The compiler checks still run locally. The test prints the database name and deletes it on completion. Check for that name if the process stops early.
+
+## Full package checks
+
+Use Rust 1.99.1 for the packaged gateway. After installing the dependencies above, run the following commands serially.
+
+```sh
 nice -n 10 rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rustfmt,clippy
 export RUSTUP_TOOLCHAIN=1.99.1 CARGO_BUILD_JOBS=2
 nice -n 10 cargo install worker-build --version 0.10.0 --locked -j 2
