@@ -57,10 +57,14 @@ test('D1 binding matches native results, counters, errors, rollback, blobs and s
     assert.deepEqual(await exercise(d1works(gateway)), expected)
   }))
 
-test('missing and conflicting read settings never grant unrestricted database access', async () => {
+test('missing and conflicting permissions never grant unrestricted database access', async () => {
   for (const [databaseVars, code] of [
     [{ D1WORKS_SCOPE: 'read-only' }, 'INVALID_CONFIG'],
     [{ D1WORKS_SCOPE: 'global', D1WORKS_READ_TABLES: '["documents"]' }, 'SCOPE_MISMATCH'],
+    [{ D1WORKS_SCOPE: 'roles' }, 'INVALID_CONFIG'],
+    [{ D1WORKS_SCOPE: 'global', D1WORKS_ROLES: '{}' }, 'INVALID_CONFIG'],
+    [{ D1WORKS_SCOPE: 'read-only', D1WORKS_ROLES: '{}', D1WORKS_READ_TABLES: '["documents"]' }, 'INVALID_CONFIG'],
+    [{ D1WORKS_SCOPE: 'roles', D1WORKS_ROLES: '{}', D1WORKS_READ_TABLES: '["documents"]' }, 'INVALID_CONFIG'],
   ]) {
     await withDatabases(async ({ gateway }) => {
       await assert.rejects(d1works(gateway).prepare('SELECT 1').first(), { code })

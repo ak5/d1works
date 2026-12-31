@@ -1,0 +1,10 @@
+{
+  "name": "support",
+  "main": "support.ts",
+  "compatibility_date": "2026-10-23",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [
+    { "binding": "DB", "service": "billing-gateway", "entrypoint": "Access", "props": { "role": "support" } }
+  ]
+}

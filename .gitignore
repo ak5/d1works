@@ -22,6 +22,8 @@ results/*
 !results/extensions.json
 !results/rollups-local.json
 !results/rollups-remote.json
+!results/roles-remote.json
+!results/roles-remote-first.json
 !results/native.json
 !results/drizzle-remote-first.json
 !results/drizzle-remote-second.json

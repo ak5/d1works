@@ -64,6 +64,7 @@
     "bench:extensions": "node compatibility/extensions-bench.mjs",
     "bench:rollups": "pnpm build:ts && node compatibility/core-compiler.test.mjs --bench",
     "bench:drizzle:remote": "node compatibility/remote.mjs --remote",
+    "bench:roles:remote": "node compatibility/package.mjs roles --remote --bench",
     "reports": "node compatibility/reports.mjs",
     "test:package": "node compatibility/package.mjs",
     "check:gateway": "pnpm --filter d1works-gateway check",

@@ -48,14 +48,39 @@ export function wrangler(name, d1_databases, vars, main = 'worker/index.js') {
   return { name, main, compatibility_date: '2026-10-23', workers_dev: false, preview_urls: false, d1_databases, vars }
 }
 
+// Combine grants only for offline schema checks. Deploy each role separately in the map.
+function roleTables(roles) {
+  check(record(roles) && Object.keys(roles).length, 'Expected at least one service role')
+  const read = new Set(), update = new Map()
+  for (const [role, grants] of Object.entries(roles)) {
+    check(/^[a-z][a-z0-9_-]{0,63}$/.test(role), 'Invalid role name: ' + role)
+    check(record(grants) && Object.keys(grants).every(k => k === 'read' || k === 'update'),
+      'Only read and update grants are supported for ' + role)
+    check(Array.isArray(grants.read) && grants.read.length && new Set(grants.read).size === grants.read.length,
+      'Expected distinct read tables for ' + role)
+    for (const table of grants.read) read.add(table)
+    if (grants.update === undefined) continue
+    check(record(grants.update) && Object.keys(grants.update).length, 'Expected update tables for ' + role)
+    for (const [table, columns] of Object.entries(grants.update)) {
+      check(grants.read.includes(table), `${role} needs read access to update ${table}`)
+      check(Array.isArray(columns) && columns.length && new Set(columns).size === columns.length,
+        `Expected distinct update columns for ${role} on ${table}`)
+      if (!update.has(table)) update.set(table, new Set())
+      for (const field of columns) update.get(table).add(field)
+    }
+  }
+  return { read: [...read], update }
+}
+
 export async function project(command, config, global) {
-  const { name, shards, tenants, migrations, registry, global: globalId, database: id, permissions, ...unknown } = readProject(config)
+  const { name, shards, tenants, migrations, registry, global: globalId, database: id, permissions, roles, ...unknown } = readProject(config)
   check(!Object.keys(unknown).length, 'Unknown configuration fields: ' + Object.keys(unknown).join(', '))
-  const reader = id !== undefined || permissions !== undefined
-  if (reader) {
+  const single = id !== undefined || permissions !== undefined || roles !== undefined
+  if (single) {
     check(!global && [shards, tenants, registry, globalId].every(v => v === undefined),
-      'Read permissions require a separate project without tenant routes or global access')
-    check(record(permissions) && Object.keys(permissions).length === 1
+      'Permissions require a separate project without tenant routes or global access')
+    check(permissions === undefined || roles === undefined, 'Set either permissions or roles')
+    if (roles === undefined) check(record(permissions) && Object.keys(permissions).length === 1
       && Array.isArray(permissions.read) && permissions.read.length, 'Set permissions.read to a nonempty list of tables')
   } else check(record(shards) && Object.keys(shards).length, 'Expected at least one shard')
   const seen = new Set()
@@ -67,14 +92,14 @@ export async function project(command, config, global) {
     return { binding, database_id }
   }
   const out = join(dirname(config), '.d1works')
-  const databases = Object.entries(reader ? { DB: id } : shards).map(([binding, id]) => {
-    check(reader || /^SHARD_\d+$/.test(binding), 'Invalid shard binding: ' + binding)
+  const databases = Object.entries(single ? { DB: id } : shards).map(([binding, id]) => {
+    check(single || /^SHARD_\d+$/.test(binding), 'Invalid shard binding: ' + binding)
     return { ...database(binding, id), migrations_dir: relative(out, migrations) || '.' }
   })
   if (registry !== undefined) {
     check(tenants === undefined, 'Set either tenants or registry')
     databases.push(database('DB', registry))
-  } else if (!reader) {
+  } else if (!single) {
     check(record(tenants), 'Expected a tenants map or registry UUID')
     for (const [tenant, binding] of Object.entries(tenants)) {
       check(/^[A-Za-z0-9_-]{1,128}$/.test(tenant), 'Invalid tenant ID: ' + tenant)
@@ -83,25 +108,30 @@ export async function project(command, config, global) {
   }
   const admin = globalId === undefined ? undefined : database('DB', globalId)
   check(!global || admin, 'Set a separate global D1 UUID for --global')
-  const schema = await discover(migrations, permissions?.read)
+  const schema = await discover(migrations, roles === undefined ? permissions : roleTables(roles))
   if (schema.nested) for (const db of databases) {
     if (db.migrations_dir) db.migrations_pattern = db.migrations_dir + '/*/migration.sql'
   }
   const { tables, readOnly, fingerprint } = schema
   const version = schema.migrations.length
   let vars
-  if (reader) {
+  if (roles) {
+    const encoded = JSON.stringify(roles)
+    check(Buffer.byteLength(encoded) <= 5000, 'Service roles exceed the Worker variable limit')
+    vars = { D1WORKS_SCOPE: 'roles', D1WORKS_ROLES: encoded }
+  } else if (single) {
     const encoded = JSON.stringify(readOnly)
     check(Buffer.byteLength(encoded) <= 5000, 'Read permissions exceed the Worker variable limit')
     vars = { D1WORKS_SCOPE: 'read-only', D1WORKS_READ_TABLES: encoded }
   } else {
     vars = tenantVars({ tables, readOnly, ...(registry ? { registryVersion: version } : { tenants }) })
   }
-  const primary = wrangler(name, databases, vars)
+  const primary = wrangler(name, databases, vars, roles ? 'worker/access.js' : undefined)
   const globalConfig = admin && wrangler(name + '-global', [admin], { D1WORKS_SCOPE: 'global' })
   const selected = global ? globalConfig : primary
   const report = { name: selected.name, scope: selected.vars.D1WORKS_SCOPE,
-    databases: selected.d1_databases.map(d => d.binding), version, tables, readOnly, fingerprint }
+    databases: selected.d1_databases.map(d => d.binding), version, tables, readOnly, fingerprint,
+    ...(roles && { roles }) }
   if (command === 'check') return report
 
   mkdirSync(out, { recursive: true, mode: 0o700 })
@@ -109,7 +139,9 @@ export async function project(command, config, global) {
   for (const file of ['index.js', 'index_bg.js', 'index_bg.wasm', 'package.json', 'snippets']) {
     cpSync(new URL('../rust/build/' + file, import.meta.url), join(out, 'worker', file), { recursive: true })
   }
-  const output = join(out, global ? 'global.json' : reader ? 'read-only.json' : 'wrangler.json')
+  // A named entrypoint preserves binding props even when Worker placement is enabled.
+  if (roles) writeFileSync(join(out, selected.main), "export { default as Access } from './index.js'\n")
+  const output = join(out, selected.vars.D1WORKS_SCOPE === 'tenant' ? 'wrangler.json' : selected.vars.D1WORKS_SCOPE + '.json')
   writeFileSync(output, json(selected), { mode: 0o600 })
   return { ...report, config: output }
 }

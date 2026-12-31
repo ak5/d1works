@@ -18,8 +18,9 @@ type Tables = BTreeMap<String, Vec<String>>;
 const UNSUPPORTED: &str = "Unsupported tenant SQL";
 const INVALID: &str = "Invalid tenant SQL";
 const HIDDEN: &str = "Private tenant column";
-pub const DENIED: &str = "Read permission denied";
+pub const DENIED: &str = "Permission denied";
 pub const INVALID_READ: &str = "Invalid read permissions";
+pub const INVALID_ROLES: &str = "Invalid service roles";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -185,6 +186,7 @@ struct Read<'a> {
     tables: BTreeSet<String>,
     ctes: BTreeSet<String>,
     write_fields: Option<&'a [String]>,
+    no_subqueries: bool,
     depth: usize,
 }
 
@@ -201,8 +203,8 @@ impl Read<'_> {
     }
 
     fn select(&mut self, query: &Select) -> Checked<()> {
-        if self.write_fields.is_some() {
-            return Err("Subqueries in tenant writes are unsupported");
+        if self.write_fields.is_some() || self.no_subqueries {
+            return Err("Subqueries in writes are unsupported");
         }
         if let Some(with) = &query.with {
             if with.recursive || self.depth > 0 {
@@ -523,36 +525,120 @@ fn parse<'a>(arena: &'a Bump, input: &'a str) -> Checked<Stmt<'a>> {
     Ok(command)
 }
 
-// Check the entire batch before preparing any statement against D1.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grants {
+    read: BTreeSet<String>,
+    #[serde(default)]
+    update: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Grants {
+    fn valid(&self) -> bool {
+        !self.read.is_empty()
+            && self.read.iter().all(|name| {
+                identifier(name).as_ref() == Ok(name)
+                    && !name.starts_with("sqlite_")
+                    && !name.starts_with("_cf_")
+                    && !name.starts_with("_d1works_")
+                    && !matches!(
+                        name.as_str(),
+                        "d1_migrations" | "__drizzle_migrations" | "__proto__"
+                    )
+            })
+            && self.update.iter().all(|(name, fields)| {
+                self.read.contains(name)
+                    && !name.ends_with("__history")
+                    && !name.ends_with("__rollup")
+                    && !fields.is_empty()
+                    && fields
+                        .iter()
+                        .all(|field| identifier(field).as_ref() == Ok(field))
+            })
+    }
+
+    fn check(&self, stmt: &Statement) -> Checked<()> {
+        let input = number(&stmt.sql, stmt.params.len())?;
+        let arena = Bump::new();
+        let mut read = Read::default();
+        match parse(&arena, &input)? {
+            Stmt::Select(query) => {
+                read.select(query)?;
+                if !read.tables.is_subset(&self.read) || !read.ctes.is_disjoint(&self.read) {
+                    return Err(DENIED);
+                }
+            }
+            Stmt::Update {
+                with: None,
+                or_conflict: None,
+                tbl_name,
+                indexed: None,
+                sets,
+                from: None,
+                where_clause: Some(filter),
+                returning,
+                order_by: None,
+                limit: None,
+            } => {
+                let writable = self.update.get(&table(&tbl_name)?).ok_or(DENIED)?;
+                read.no_subqueries = true;
+                for set in sets {
+                    if set.col_names.len() != 1
+                        || !writable.contains(&identifier(set.col_names[0].0)?)
+                    {
+                        return Err(DENIED);
+                    }
+                    read.expr(&set.expr)?;
+                }
+                read.expr(&filter)?;
+                for col in returning.unwrap_or_default() {
+                    match col {
+                        ResultColumn::Star => (),
+                        ResultColumn::Expr(expr, _) => read.expr(expr)?,
+                        _ => return Err(DENIED),
+                    }
+                }
+            }
+            _ => return Err(DENIED),
+        }
+        Ok(())
+    }
+
+    // No statement is prepared against D1 until the whole batch passes.
+    fn batch(&self, statements: &[Statement]) -> Checked<()> {
+        statements
+            .iter()
+            .try_for_each(|stmt| self.check(stmt).map_err(|_| DENIED))
+    }
+}
+
 pub fn check_reads(config: &str, statements: &[Statement]) -> Checked<()> {
-    let allowed: BTreeSet<String> = serde_json::from_str(config).map_err(|_| INVALID_READ)?;
-    if allowed.is_empty()
-        || allowed.iter().any(|name| {
-            identifier(name).as_ref() != Ok(name)
-                || name.starts_with("sqlite_")
-                || name.starts_with("_cf_")
-                || name.starts_with("_d1works_")
-                || matches!(
-                    name.as_str(),
-                    "d1_migrations" | "__drizzle_migrations" | "__proto__"
-                )
-        })
-    {
+    let grants = Grants {
+        read: serde_json::from_str(config).map_err(|_| INVALID_READ)?,
+        update: BTreeMap::new(),
+    };
+    if !grants.valid() {
         return Err(INVALID_READ);
     }
-    for stmt in statements {
-        let input = number(&stmt.sql, stmt.params.len()).map_err(|_| DENIED)?;
-        let arena = Bump::new();
-        let Ok(Stmt::Select(query)) = parse(&arena, &input) else {
-            return Err(DENIED);
-        };
-        let mut read = Read::default();
-        read.select(query).map_err(|_| DENIED)?;
-        if !read.tables.is_subset(&allowed) || !read.ctes.is_disjoint(&allowed) {
-            return Err(DENIED);
-        }
+    grants.batch(statements)
+}
+
+pub fn check_role(config: &str, role: &str, statements: &[Statement]) -> Checked<()> {
+    let roles: BTreeMap<String, Grants> =
+        serde_json::from_str(config).map_err(|_| INVALID_ROLES)?;
+    if roles.is_empty()
+        || roles.iter().any(|(name, grants)| {
+            name.len() > 64
+                || !name.starts_with(|c: char| c.is_ascii_lowercase())
+                || !name.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+                || !grants.valid()
+        })
+    {
+        return Err(INVALID_ROLES);
     }
-    Ok(())
+    roles.get(role).ok_or(DENIED)?.batch(statements)
 }
 
 fn rewrite(
@@ -771,6 +857,64 @@ mod tests {
                 Err(DENIED),
                 "{sql}"
             );
+        }
+    }
+
+    #[test]
+    fn service_permissions_check_the_statement_and_all_its_expressions() {
+        let config = r#"{
+            "billing":{"read":["invoices","payments"],"update":{"invoices":["status","paid_at"]}},
+            "corrections":{"read":["invoices"],"update":{"invoices":["amount"]}},
+            "support":{"read":["invoices"]}
+        }"#;
+        let check = |role: &str, sql: &str| {
+            check_role(
+                config,
+                role,
+                &[Statement {
+                    sql: sql.into(),
+                    params: vec![],
+                }],
+            )
+        };
+        let update =
+            "UPDATE invoices SET status='paid', paid_at=unixepoch() WHERE id=5 RETURNING *";
+        assert_eq!(check("billing", update), Ok(()));
+        assert_eq!(check("corrections", update), Err(DENIED));
+        let correction = "UPDATE invoices SET amount=42 WHERE id=5";
+        assert_eq!(check("corrections", correction), Ok(()));
+        assert_eq!(check("billing", correction), Err(DENIED));
+        assert_eq!(check("support", update), Err(DENIED));
+        assert_eq!(check("support", "SELECT * FROM invoices"), Ok(()));
+        assert_eq!(check("unknown", "SELECT 1"), Err(DENIED));
+        let join = "SELECT * FROM invoices JOIN payments USING(id)";
+        assert_eq!(check("billing", join), Ok(()));
+        assert_eq!(check("support", join), Err(DENIED));
+        for sql in [
+            "UPDATE invoices SET status='paid'",
+            "UPDATE invoices SET status='paid', amount=1 WHERE id=5",
+            "UPDATE invoices SET (status,amount)=('paid',1) WHERE id=5",
+            "UPDATE invoices SET status=(SELECT 'paid') WHERE id=5",
+            "UPDATE invoices SET status='paid' WHERE id IN (SELECT id FROM payments)",
+            "UPDATE invoices SET status='paid' WHERE id=5 RETURNING (SELECT 1)",
+            "UPDATE invoices SET status='paid' FROM payments WHERE invoices.id=payments.id",
+            "UPDATE OR REPLACE invoices SET status='paid' WHERE id=5",
+            "WITH p AS (SELECT 1) UPDATE invoices SET status='paid' WHERE id=5",
+            "UPDATE payments SET status='paid' WHERE id=5",
+            "INSERT INTO invoices VALUES(1)",
+            "DELETE FROM invoices WHERE id=5",
+            "DROP TABLE invoices",
+        ] {
+            assert_eq!(check("billing", sql), Err(DENIED), "{sql}");
+        }
+        for invalid in [
+            "{}",
+            r#"{"*":{"read":["invoices"]}}"#,
+            r#"{"x":{"read":["invoices"],"update":{"other":["amount"]}}}"#,
+            r#"{"x":{"read":["invoices"],"update":{"invoices":["*"]}}}"#,
+            r#"{"x":{"read":["invoices"],"delete":["invoices"]}}"#,
+        ] {
+            assert_eq!(check_role(invalid, "x", &[]), Err(INVALID_ROLES));
         }
     }
 

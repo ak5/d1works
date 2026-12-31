@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
@@ -13,10 +14,14 @@ const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const wrangler = resolve('node_modules/.bin/wrangler')
 const core = read('package.json'), gateway = read('gateway/package.json')
 const remote = process.argv.includes('--remote')
-const [only, archive] = process.argv.slice(2).filter(arg => arg !== '--remote')
-const profiles = only === 'gateway' ? ['gateway', 'reader'] : only ? [only] : ['core', 'gateway', 'reader', 'both']
-if (!profiles.every(p => ['core', 'gateway', 'reader', 'both'].includes(p)) || (archive && only === 'both'))
-  throw new Error('Use [core|gateway|reader|both] [single archive path or URL] [--remote]')
+const bench = process.argv.includes('--bench')
+const [only, archive] = process.argv.slice(2).filter(arg => arg !== '--remote' && arg !== '--bench')
+if (bench && (!remote || only !== 'roles')) throw new Error('Use roles --remote --bench')
+const gatewayProfiles = ['gateway', 'reader', 'roles']
+const all = ['core', ...gatewayProfiles, 'both']
+const profiles = only === 'gateway' ? gatewayProfiles : only ? [only] : all
+if (!profiles.every(p => all.includes(p)) || (archive && only === 'both'))
+  throw new Error('Use [core|gateway|reader|roles|both] [single archive path or URL] [--remote]')
 
 function artifact(pkg) {
   if (archive) return archive.startsWith('https://') ? archive : resolve(archive)
@@ -29,18 +34,19 @@ function artifact(pkg) {
 for (const profile of profiles) {
   const packages = profile === 'both' ? [core, gateway] : [profile === 'core' ? core : gateway]
   const inputs = packages.map(artifact)
-  for (const typed of [false, true]) {
+  for (const typed of bench ? [false] : [false, true]) {
     const cwd = mkdtempSync(join(tmpdir(), 'd1works-consumer-'))
     try {
-      await verify(cwd, packages, inputs, typed, profile === 'reader')
+      await verify(cwd, packages, inputs, typed, profile)
     } finally {
       rmSync(cwd, { recursive: true, force: true })
     }
   }
 }
 
-async function verify(cwd, packages, inputs, typed, reader) {
+async function verify(cwd, packages, inputs, typed, profile) {
   const direct = packages.includes(core), routed = packages.includes(gateway)
+  const reader = profile === 'reader', roles = profile === 'roles'
   const prompts = direct && routed && typed
   const path = file => join(cwd, file)
   const write = (file, data) => writeFileSync(path(file), typeof data === 'string' ? data : JSON.stringify(data))
@@ -98,7 +104,7 @@ async function verify(cwd, packages, inputs, typed, reader) {
     bundle: true, minify: true, write: false, metafile: true })
   assert.ok(!Object.keys(bundle.metafile.inputs).some(key => /\.(wasm|sql)$|\/cli\/|sqlite3-parser/.test(key)))
   const bytes = bundle.outputFiles[0].contents
-  const label = packages.map(p => p.name).join(' + ') + (reader ? ' read-only' : '') + (typed ? ' with Drizzle' : ' without Drizzle')
+  const label = packages.map(p => p.name).join(' + ') + (reader ? ' read-only' : roles ? ' roles' : '') + (typed ? ' with Drizzle' : ' without Drizzle')
   console.log(label, 'client bytes', bytes.length, 'gzip', gzipSync(bytes).length)
 
   const name = 'd1wp-' + crypto.randomUUID()
@@ -106,6 +112,11 @@ async function verify(cwd, packages, inputs, typed, reader) {
   const location = remote ? ['--remote'] : ['--local', '--persist-to', 'state']
   write('wrangler.json', base)
   let database = { binding: 'DB', database_name: name, database_id: crypto.randomUUID() }
+  const deployed = []
+  function deploy(config) {
+    if (remote) deployed.push(config)
+    run(wrangler, 'deploy', ...(remote ? [] : ['--dry-run']), '--config', config)
+  }
   let workerConfig
   if (remote) {
     console.log('Creating temporary D1', name)
@@ -122,9 +133,10 @@ async function verify(cwd, packages, inputs, typed, reader) {
     if (direct) run(wrangler, 'd1', 'migrations', 'apply', 'DB', ...location)
     if (routed) {
       const service = name + '-gateway'
-      if (reader) {
-        cpSync('examples/reports/migrations', path('migrations'), { recursive: true })
-        write('d1works.json', { ...read('examples/reports/d1works.json'), name: service, database: database.database_id })
+      if (reader || roles) {
+        const example = roles ? 'examples/billing' : 'examples/reports'
+        cpSync(example + '/migrations', path('migrations'), { recursive: true })
+        write('d1works.json', { ...read(example + '/d1works.json'), name: service, database: database.database_id })
       } else {
         const { config } = cli(gateway, 'init', ...(prompts ? ['--migrations', 'prompts/migrations'] : []))
         const project = read(config)
@@ -138,26 +150,53 @@ async function verify(cwd, packages, inputs, typed, reader) {
       const options = read(generated.config)
       assert.equal(options.workers_dev, false)
       assert.equal(options.preview_urls, false)
-      const binding = reader ? 'DB' : 'SHARD_001'
+      const binding = reader || roles ? 'DB' : 'SHARD_001'
       assert.deepEqual(options.d1_databases.map(row => row.binding), [binding])
       const wasm = readFileSync(path('.d1works/worker/index_bg.wasm'))
       for (const value of ['/Users/', '/home/', '/build/Projects/', '/private/tmp/', 'D1WORKS_BENCH'])
         assert.equal(wasm.includes(value), false, value)
       run(wrangler, 'd1', 'migrations', 'apply', binding, ...location, '--config', generated.config)
-      settings.services = [{ binding: 'GATEWAY', service, remote }]
+      settings.services = roles ? [
+        ...['support', 'billing'].map((role, i) => {
+          cpSync('examples/billing/' + role + '.ts', path(role + '.ts'))
+          const [binding] = read('examples/billing/' + role + '.json').services
+          return { ...binding, binding: i ? 'BILLING' : 'GATEWAY', service, remote }
+        }),
+        { binding: 'UNASSIGNED', service, entrypoint: 'Access', remote },
+        { binding: 'UNKNOWN', service, entrypoint: 'Access', props: { role: 'unknown' }, remote },
+      ] : [{ binding: 'GATEWAY', service, remote }]
       write('wrangler.json', settings)
       workerConfig = generated.config
-      run(wrangler, 'deploy', ...(remote ? [] : ['--dry-run']), '--config', workerConfig)
+      deploy(workerConfig)
+      if (bench) {
+        write('reader.json', { name: name + '-reader', database: database.database_id,
+          migrations: 'migrations', permissions: { read: ['invoices'] } })
+        const reader = cli(gateway, 'generate', '--config', 'reader.json')
+        deploy(reader.config)
+        for (const file of ['role-rpc.ts', 'role-worker.ts']) cpSync('compatibility/' + file, path(file))
+        write('rpc.json', { ...base, name: name + '-rpc', main: 'role-rpc.ts', d1_databases: [database] })
+        deploy('rpc.json')
+        write('caller.json', { ...base, name: name + '-caller', main: 'role-worker.ts',
+          d1_databases: [{ ...database, binding: 'direct' }], services: [
+            { binding: 'reader', service: reader.name }, { binding: 'rpc', service: name + '-rpc' },
+            { binding: 'roles', service, entrypoint: 'Access', props: { role: 'support' } },
+          ] })
+        deploy('caller.json')
+        write('proxy.json', { ...base, services: [{ binding: 'CALLER', service: name + '-caller', remote: true }] })
+        const { measureRoles } = await import('./roles-bench.mjs')
+        await measureRoles(path('proxy.json'), wasm.length, { name, wrangler, cwd, env })
+      }
     }
     // The administrative config can access the shard. Gateway-only callers get just a service binding.
     write('client.json', direct ? settings : { ...base, services: settings.services })
     const proxy = remote
       ? await getPlatformProxy({ configPath: path('client.json'), remoteBindings: true, persist: false })
-      : await localBindings(cwd, database.database_id, workerConfig, direct)
+      : await localBindings(cwd, database.database_id, workerConfig, direct, settings.services)
     try {
       const { DB, GATEWAY } = proxy.env
       assert.equal(Boolean(DB), direct)
       assert.equal(Boolean(GATEWAY), routed)
+      if (routed) await checkGateway(GATEWAY)
       if (direct) {
         const db = app.sharding({ shop: DB })({ key: 'one' })
         await db.prepare("INSERT INTO prices VALUES (1,'x',20,10),(2,'x',280,30),(3,'x',300,40)").run()
@@ -167,7 +206,9 @@ async function verify(cwd, packages, inputs, typed, reader) {
         assert.deepEqual(rows, [{ bucket: 0, price: 20 }, { bucket: 300, price: 40 }])
         assert.equal(await db.prepare('SELECT count(*) FROM prices__history').first('count(*)'), 3)
       }
-      if (reader) {
+      if (roles) {
+        await verifyRoles(app, proxy.env, typed, path)
+      } else if (reader) {
         await verifyReader(app, GATEWAY, typed)
       } else if (routed) {
         for (const tenant of ['a', 'b']) {
@@ -191,21 +232,42 @@ async function verify(cwd, packages, inputs, typed, reader) {
     }
     const table = reader ? 'daily_usage' : prompts ? 'inference_runs' : routed ? 'documents' : 'prices'
     const [check] = JSON.parse(run(wrangler, 'd1', 'execute', 'DB', ...location, '--json',
-      '--command', 'SELECT count(*) AS n FROM ' + table))
-    assert.deepEqual(check.results, [{ n: routed ? 2 : 3 }])
+      '--command', roles ? 'SELECT id, amount_cents, status, paid_at FROM invoices ORDER BY id' : 'SELECT count(*) AS n FROM ' + table))
+    assert.deepEqual(check.results, roles ? [
+      { id: 1042, amount_cents: 12500, status: 'paid', paid_at: 1796126400 },
+      { id: 1043, amount_cents: 2800, status: 'open', paid_at: null },
+    ] : [{ n: routed ? 2 : 3 }])
     console.log('Verified', label, remote ? 'on hosted D1' : 'on local D1')
   } finally {
     if (remote) {
-      try {
-        if (workerConfig) {
-          run(wrangler, 'delete', '--force', '--config', workerConfig)
-          console.log('Deleted private Worker', name + '-gateway')
-        }
-      } finally {
-        run(wrangler, 'd1', 'delete', name, '-y')
-        console.log('Deleted temporary D1', name)
+      const failures = []
+      for (const config of deployed.reverse()) {
+        try {
+          run(wrangler, 'delete', '--force', '--config', config)
+          console.log('Deleted private Worker', read(resolve(cwd, config)).name)
+        } catch (error) { failures.push(error) }
       }
+      run(wrangler, 'd1', 'delete', name, '-y')
+      console.log('Deleted temporary D1', name)
+      if (failures.length) throw new AggregateError(failures, 'Worker cleanup failed for ' + name)
     }
+  }
+}
+
+// Only repeat a bodyless probe during deployment. A failed write may already have committed.
+async function checkGateway(gateway) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await gateway.fetch('https://gateway.internal/d1', { headers: { 'x-d1works-version': '1' } })
+    const version = response.headers.get('x-d1works-version')
+    if (version || ![404, 502, 503, 504].includes(response.status) || attempt === 4) {
+      assert.equal(version, '1', 'Expected Gateway protocol 1, got HTTP ' + response.status)
+      assert.equal(response.status, 405)
+      assert.equal((await response.json()).code, 'INVALID_REQUEST')
+      return
+    }
+    await response.body?.cancel()
+    console.log('Waiting for Gateway deployment, HTTP', response.status)
+    await delay(800)
   }
 }
 
@@ -234,17 +296,73 @@ async function verifyReader(app, gateway, typed) {
     error => (error.cause ?? error).code === denied.code)
 }
 
-async function localBindings(cwd, id, workerConfig, direct) {
+async function verifyRoles(app, env, typed, path) {
+  const support = app.d1works(env.GATEWAY)
+  const billing = app.d1works(env.BILLING)
+  const denied = { code: 'PERMISSION_DENIED' }
+  const { default: worker } = await import(pathToFileURL(path('support.ts')))
+  const lookup = async () => (await worker.fetch(new Request('https://support/'), { DB: env.GATEWAY })).json()
+  assert.equal((await lookup()).status, 'open')
+  await assert.rejects(app.d1works(env.GATEWAY, { tenant: 'a' }).prepare('SELECT 1').first(), { code: 'SCOPE_MISMATCH' })
+  for (const binding of [env.UNASSIGNED, env.UNKNOWN]) {
+    await assert.rejects(app.d1works(binding).prepare('SELECT 1').first(), denied)
+  }
+  const message = { method: 'first', statements: [{ sql: 'SELECT * FROM payments' }] }
+  for (const [body, code] of [[message, 'PERMISSION_DENIED'], [{ ...message, role: 'billing' }, 'INVALID_REQUEST']]) {
+    const response = await env.GATEWAY.fetch('https://gateway.internal/d1', {
+      method: 'POST', headers: { 'x-d1works-version': '1', role: 'billing', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, code === 'PERMISSION_DENIED' ? 403 : 400)
+    assert.equal((await response.json()).code, code)
+  }
+  await assert.rejects(support.prepare('SELECT * FROM invoices JOIN payments ON invoices.id=payments.invoice_id').all(), denied)
+  const update = "UPDATE invoices SET status='paid' WHERE id=1043"
+  await assert.rejects(support.withSession().prepare(update).run(), denied)
+  await assert.rejects(billing.batch([billing.prepare(update), billing.prepare('DELETE FROM invoices')]), denied)
+  await assert.rejects(billing.prepare("UPDATE invoices SET status='paid'").run(), denied)
+  await assert.rejects(billing.prepare('UPDATE invoices SET paid_at=(SELECT 1) WHERE id=1042').run(), denied)
+  await assert.rejects(billing.exec(update), denied)
+  await assert.rejects(billing.prepare('UPDATE invoices SET amount_cents=1 WHERE id=1042 RETURNING *').all(), denied)
+  assert.equal(await billing.prepare('SELECT status FROM invoices WHERE id=1043').first('status'), 'open')
+  if (typed) {
+    const { default: reconcile } = await import(pathToFileURL(path('billing.ts')))
+    const post = async binding => reconcile.fetch(new Request('https://billing/', { method: 'POST' }), { DB: binding })
+    await assert.rejects(post(env.GATEWAY), error => (error.cause ?? error).code === denied.code)
+    const paid = await (await post(env.BILLING)).json()
+    assert.equal(paid.updated.paidAt, 1796126400)
+    assert.equal((await (await post(env.BILLING)).json()).updated, null)
+    await assert.rejects(app.drizzle(support).all(app.sql`UPDATE invoices SET status='paid' WHERE id=1043 RETURNING id`),
+      error => (error.cause ?? error).code === denied.code)
+  } else {
+    const time = await billing.prepare('SELECT received_at FROM payments WHERE invoice_id=?').bind(1042).first('received_at')
+    const row = await billing.prepare('UPDATE invoices SET status=?, paid_at=? WHERE id=? RETURNING status')
+      .bind('paid', time, 1042).first()
+    assert.deepEqual(row, { status: 'paid' })
+  }
+  assert.equal((await lookup()).status, 'paid')
+  const session = billing.withSession('first-primary')
+  const [payment, unchanged] = await session.batch([
+    session.prepare('SELECT invoice_id FROM payments WHERE invoice_id=?').bind(1042),
+    session.prepare("UPDATE invoices SET status='paid' WHERE id=? AND status='open' RETURNING id").bind(1042),
+  ])
+  assert.deepEqual(payment.results, [{ invoice_id: 1042 }])
+  assert.deepEqual(unchanged.results, [])
+}
+
+async function localBindings(cwd, id, workerConfig, direct, services) {
   const compatibilityDate = '2026-10-23'
   const app = { name: 'app', compatibilityDate, modules: true, script: 'export default {}', d1Databases: direct ? { DB: id } : {} }
   const workers = [app]
   if (workerConfig) {
     const dir = join(cwd, '.d1works/worker')
-    const modules = globSync(['*.js', '*.wasm', 'snippets/**/*.js'], { cwd: dir }).sort().map(file => ({
+    const { d1_databases, vars, main } = read(workerConfig)
+    const files = globSync(['*.js', '*.wasm', 'snippets/**/*.js'], { cwd: dir, exclude: [basename(main)] })
+    const modules = [basename(main), ...files].map(file => ({
       path: join(dir, file), type: file.endsWith('.wasm') ? 'CompiledWasm' : 'ESModule',
     }))
-    app.serviceBindings = { GATEWAY: 'gateway' }
-    const { d1_databases, vars } = read(workerConfig)
+    app.serviceBindings = Object.fromEntries(services.map(({ binding, entrypoint, props }) =>
+      [binding, { name: 'gateway', entrypoint, props }]))
     workers.push({ name: 'gateway', compatibilityDate, modules, modulesRoot: dir,
       d1Databases: { [d1_databases[0].binding]: id }, bindings: vars })
   }

@@ -30,9 +30,9 @@ enum Probe {
 
 // Only expose this Worker to trusted callers through a private service binding.
 #[event(fetch)]
-async fn fetch(req: Request, env: Env, _: Context) -> Result<Response> {
+async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     if req.path() == "/d1" {
-        return protocol::handle(req, &env).await;
+        return protocol::handle(req, &env, &ctx).await;
     }
     #[cfg(feature = "bench")]
     if env.var("D1WORKS_BENCH").is_ok_and(|v| v.to_string() == "1") {

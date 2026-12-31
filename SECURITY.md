@@ -8,7 +8,9 @@ Direct shard selection returns a D1 binding with access to the full database. Au
 
 Keep the Rust Gateway private and reachable only by trusted application Workers. Authenticate the user in the application. Use application SQL with bound values. Never forward SQL from users or AI models or expose a generic HTTP proxy to the Gateway.
 
-A read-only Gateway gives every caller access to all rows and columns of each listed table. This includes columns you add later. Check your migrations against the live schema before deployment. The CLI checks the local migrations only. Keep raw D1 and global bindings out of reporting Workers. The binding determines the caller’s permissions. Restrict who can change deployments and bindings.
+Read access covers all rows and columns in a table, including columns you add later. A read-only Gateway gives the same permissions to every caller. A [service role](gateway/README.md#service-roles) gives a Worker its own permissions through the `Access` service binding. Treat everyone who can change the Gateway, the caller or their bindings as a trusted administrator. Keep raw D1, global and more privileged bindings out of restricted Workers.
+
+An update grant permits changes to the named columns on **any matching rows**. A `WHERE` clause can match every row. Validate business rules and user access in the application. The Gateway checks the SQL against the deployed permissions. The CLI checks your local migrations. Verify the live schema, triggers, conflict policies and foreign keys before granting access and after every schema change. A different live schema can allow indirect writes.
 
 A tenant Gateway accepts any configured tenant from a trusted caller. Verify the user's access to the requested tenant before opening the binding.
 

@@ -14,7 +14,7 @@ D1Works adds materialized views, time buckets and row history to Cloudflare D1. 
 
 Import one feature at a time. The optional [SQL compiler](cli/direct.md) turns declarations and queries into ordinary SQLite SQL before deployment. D1 runs the triggers when the data changes.
 
-Need to control which data another Worker can read? [D1Works Gateway](#d1works-gateway) is a separate private Worker. It works with a single D1 database or several shards.
+Need to control which data another Worker can read or update? [D1Works Gateway](#d1works-gateway) can enforce service permissions on one database. It can also route tenant queries across several shards.
 
 | Feature | Example |
 | --- | --- |
@@ -33,7 +33,7 @@ Choose the package that fits your app. You can use either one alone or install b
 | Package | Use it when | CLI and configuration |
 | --- | --- | --- |
 | **D1Works** (`d1works`) | Your Worker uses its own D1 bindings. You need summaries, history, time buckets or shard selection. | `d1works` reads `d1works.config.ts` or `.mjs`. |
-| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Give a service read-only access to selected tables. Or route tenant queries and add row filters automatically. | `d1works-gateway` reads `d1works.json`. |
+| [**D1Works Gateway**](gateway/README.md) (`d1works-gateway`) | Limit which tables a Worker can read and which columns it can update. Or route tenant queries and add row filters automatically. | `d1works-gateway` reads `d1works.json`. |
 
 The split packages are available from this checkout. The [published alpha.2 archive](https://github.com/ak5/d1works/tree/v0.1.0-alpha.2#install) has its own instructions. Use Node.js 22.18 or later for the CLIs.
 
@@ -212,6 +212,24 @@ const totals = await reports.prepare(
 
 The Gateway rejects writes and reads from the underlying `model_calls` table. [Run the reporting example](gateway/README.md#read-only-reports-on-one-database) with plain SQL or use the same binding with Drizzle.
 
+**Can billing mark invoices paid while support can only read them?**
+
+Give each Worker a [service role](gateway/README.md#service-roles) on one private Gateway. Define the allowed tables and columns in `d1works.json`.
+
+```json
+{
+  "roles": {
+    "billing": {
+      "read": ["invoices", "payments"],
+      "update": { "invoices": ["status", "paid_at"] }
+    },
+    "support": { "read": ["invoices"] }
+  }
+}
+```
+
+Each Worker gets its role through its service binding. [Support](examples/billing/support.ts) uses `d1works(env.DB)`. [Billing](examples/billing/billing.ts) uses `drizzle(d1works(env.DB))`. Neither can change the invoice amount. Each can see **every invoice**. Your app must check which invoices the user can see.
+
 **Can the shipping app omit the tenant filter?**
 
 Use a separate [tenant Gateway](gateway/README.md#try-the-shipping-queue). Authorize the store in your app first. The Gateway selects the shard and adds the tenant filter to supported SQL.
@@ -223,7 +241,7 @@ import { drizzle } from 'drizzle-orm/d1'
 const db = drizzle(d1works(env.GATEWAY, { tenant: storeId }))
 ```
 
-The [Gateway roadmap](gateway/README.md#roadmap) covers permissions for different services, row-level policies, usage budgets and query caching. These are planned features.
+The [Gateway roadmap](gateway/README.md#roadmap) lists planned features, including row-level policies, usage budgets and query caching.
 
 ## Benchmarks
 
@@ -240,7 +258,7 @@ One view cut reads for the hourly chart by 80% and added 50% more writes. At one
 
 History also adds writes. In a [local D1 test](results/extensions.json), editing one row required three writes with history and one without it.
 
-Direct shard selection runs inside your Worker. The optional gateway adds one service call per query or batch. The [Cloudflare measurements](compatibility/performance.md) compare both paths on the same database with the same tenant filter.
+Direct shard selection runs inside your Worker. The optional Gateway adds one service call per query or batch. Compare [service roles, read-only access, a small RPC service and direct D1](compatibility/service-permissions.md) or check the [tenant routing measurements](compatibility/performance.md).
 
 [Benchmark method](compatibility/benchmarks.md) · [Free and Paid plans](compatibility/platform.md) · [Worker experiments](compatibility/transport.md)
 

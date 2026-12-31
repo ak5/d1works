@@ -4,7 +4,7 @@ use serde_json::json;
 use std::error::Error as _;
 use worker::js_sys::{JSON, Object, Reflect};
 use worker::wasm_bindgen_futures::JsFuture;
-use worker::{Env, Error, Method, Request, Response, Result};
+use worker::{Context, Env, Error, Method, Request, Response, Result};
 
 const VERSION_HEADER: &str = "x-d1works-version";
 const VERSION: &str = "1";
@@ -43,8 +43,15 @@ struct Query {
     column_names: Option<bool>,
 }
 
+// Only the service binding supplies a role. Query rejects extra request fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    role: String,
+}
+
 impl Query {
-    async fn run(mut self, env: &Env) -> Result<Response> {
+    async fn run(mut self, env: &Env, ctx: &Context) -> Result<Response> {
         use Operation::*;
         let scope = env
             .var("D1WORKS_SCOPE")
@@ -74,6 +81,10 @@ impl Query {
                 "exec requires unbound global SQL without a session",
             ));
         }
+        let roles = env.var("D1WORKS_ROLES").ok();
+        if roles.is_some() && (scope != "roles" || env.var("D1WORKS_READ_TABLES").is_ok()) {
+            return Err(routing::INVALID_ROLES.into());
+        }
         let binding = match (scope.as_str(), self.tenant.as_deref()) {
             ("tenant", Some(tenant)) => routing::scope(env, tenant, &mut self.statements).await?,
             ("read-only", None) => {
@@ -84,6 +95,15 @@ impl Query {
                     .var("D1WORKS_READ_TABLES")
                     .map_err(|_| routing::INVALID_READ)?;
                 routing::check_reads(&config.to_string(), &self.statements)?;
+                "DB".into()
+            }
+            ("roles", None) => {
+                if self.method == Exec {
+                    return Err(routing::DENIED.into());
+                }
+                let config = roles.ok_or(routing::INVALID_ROLES)?;
+                let binding = ctx.props::<Binding>().map_err(|_| routing::DENIED)?;
+                routing::check_role(&config.to_string(), &binding.role, &self.statements)?;
                 "DB".into()
             }
             ("global", None) if env.var("D1WORKS_READ_TABLES").is_err() => "DB".into(),
@@ -140,7 +160,7 @@ fn code(err: &Error) -> &'static str {
     match message.as_str() {
         VERSION_ERROR => "VERSION_MISMATCH",
         routing::DENIED => "PERMISSION_DENIED",
-        routing::INVALID_READ => "INVALID_CONFIG",
+        routing::INVALID_READ | routing::INVALID_ROLES => "INVALID_CONFIG",
         "Gateway scope mismatch" | "Session bookmark belongs to a different shard" => {
             "SCOPE_MISMATCH"
         }
@@ -166,7 +186,7 @@ fn code(err: &Error) -> &'static str {
     }
 }
 
-async fn dispatch(mut req: Request, env: &Env) -> Result<Response> {
+async fn dispatch(mut req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     if req.headers().get(VERSION_HEADER)?.as_deref() != Some(VERSION) {
         return Err(Error::from(VERSION_ERROR));
     }
@@ -176,15 +196,14 @@ async fn dispatch(mut req: Request, env: &Env) -> Result<Response> {
         )?
         .with_status(405));
     }
-    let query = req
-        .json::<Query>()
-        .await
-        .map_err(|_| "Invalid D1 request")?;
-    query.run(env).await
+    // Deserialize the wire bytes so deny_unknown_fields sees every request field.
+    let query: Query =
+        serde_json::from_slice(&req.bytes().await?).map_err(|_| "Invalid D1 request")?;
+    query.run(env, ctx).await
 }
 
-pub async fn handle(req: Request, env: &Env) -> Result<Response> {
-    let mut response = match dispatch(req, env).await {
+pub async fn handle(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
+    let mut response = match dispatch(req, env, ctx).await {
         Ok(response) => response,
         Err(err) => {
             let code = code(&err);

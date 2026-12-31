@@ -44,6 +44,10 @@ Both routes use raw bindings to isolate routing overhead. Each scenario runs a f
 - Reads and writes sum D1 metadata over all statements in each operation. Drizzle's positional `raw()` on unbatched selects and returning statements omits this metadata. Compare the matching raw control for counters. Reply bytes measure JSON-encoded application rows. DB bytes show the mean footprint of the database reached per operation.
 - Model a single result at a time in the cost calculator. Include all shards separately for account storage and include all workloads for account quotas. Local row counters, SQL timings and the editable CPU estimate need deployed validation. A shared local runtime cannot establish regional latency, production shard throughput or billing.
 
+## Service permissions on Cloudflare
+
+Run `nice -n 10 pnpm bench:roles:remote` with the [packed Gateway](../CONTRIBUTING.md#gateway-checks) and an authorized test account. This uses a separate [invoice fixture](../examples/billing) with one D1 database and four private Workers. The [results and method](service-permissions.md) cover direct D1, fixed TypeScript RPC, a read-only Gateway and a Gateway with service roles.
+
 ## Disposable Cloudflare comparison
 
 Run `nice -n 10 pnpm test:smoke` after building both packages. It packs both archives and exercises them locally. Use `nice -n 10 pnpm bench:drizzle:remote` with those same archives only when an authorized Cloudflare account has capacity for disposable resources.

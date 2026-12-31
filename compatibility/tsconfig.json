@@ -1,4 +1,4 @@
 {
   "extends":"../tsconfig.json",
-  "include":["*.test.ts","../examples/*/*.ts"]
+  "include":["*.test.ts","role-worker.ts","../examples/*/*.ts"]
 }

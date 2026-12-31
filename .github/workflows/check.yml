@@ -50,7 +50,7 @@ jobs:
           nice -n 10 cargo fmt --manifest-path gateway/rust/Cargo.toml --check
           nice -n 10 cargo clippy --locked --all-features --manifest-path gateway/rust/Cargo.toml -- -D warnings
           nice -n 10 pnpm check:gateway
-      - name: Test the standalone archive
+      - name: Test the standalone archive and all access modes
         run: |
           nice -n 10 pnpm pack:${{ matrix.product }}
           nice -n 10 pnpm test:package ${{ matrix.product }}

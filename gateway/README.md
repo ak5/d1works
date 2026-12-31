@@ -4,11 +4,11 @@
 
 [![Build and tests](https://github.com/ak5/d1works/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/ak5/d1works/actions/workflows/check.yml) [![MIT license](https://img.shields.io/badge/license-MIT-5960ba)](../LICENSE)
 
-[Install](#install) · [Read-only reports](#read-only-reports-on-one-database) · [Tenant routing](#try-the-shipping-queue) · [Roadmap](#roadmap)
+[Install](#install) · [Read-only reports](#read-only-reports-on-one-database) · [Service roles](#service-roles) · [Tenant routing](#try-the-shipping-queue) · [Performance](../compatibility/service-permissions.md) · [Roadmap](#roadmap)
 
 Your billing dashboard needs token totals. The same database contains the full text of customer requests. How do you give the dashboard access to the totals alone?
 
-Give the dashboard a [service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) to a private Gateway. Give the Gateway the D1 binding. The Gateway checks each statement against the permissions you deploy.
+Give the dashboard a [service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) to a private Gateway. Give only the Gateway the D1 binding. The Gateway checks the SQL against the permissions you deploy. If one statement in a batch fails the check, the Gateway sends none of them to D1.
 
 ```ts
 import { d1works } from 'd1works-gateway'
@@ -24,9 +24,10 @@ Use plain SQL or the standard Drizzle D1 driver. Choose one of these configurati
 | Configuration | What the application can do | Example |
 | --- | --- | --- |
 | [Read-only](#read-only-reports-on-one-database) | Read selected tables in one database. No tenant keys are required. | Finance can see daily token totals. It cannot read the prompt text or change the totals. |
+| [Service roles](#service-roles) | Give each Worker its own list of tables to read and columns to update in one database. | Support can check an invoice. Billing can also match a payment and mark the invoice paid. Neither can change the amount. |
 | [Tenant routing](#try-the-shipping-queue) | Select a tenant once. The Gateway chooses its database and adds tenant filters to [supported queries](../compatibility/README.md#gateway-sql-and-isolation). | A warehouse claims order 1042 for one store. Another store can have the same order number. |
 
-Both configurations work independently of [D1Works](../README.md). D1Works can maintain the summary tables. The Gateway controls access to them.
+**When do you need the Gateway?** Use [D1Works](../README.md) directly for materialized views, history, time buckets and shard selection. Add the Gateway when several Workers need a common place to enforce access rules or route tenant queries. For a few fixed operations, a [small RPC service](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/rpc/) may be enough. [Compare the cost of each path](../compatibility/service-permissions.md).
 
 > [!IMPORTANT]
 > **Alpha.** Use synthetic data and trusted application code. Keep the Gateway private. Authenticate users in your app and check their access. Never forward SQL from users or AI models. Read the [trust boundary](../SECURITY.md#trust-boundary).
@@ -48,9 +49,9 @@ These examples show what we want to build and what you can try in this checkout.
 | Use case | Status | How it works |
 | --- | --- | --- |
 | Read-only reporting | Alpha | Allow a service to read specific tables. Reject writes and queries that refer to other tables. |
+| [Permissions by service](#service-roles) | Alpha | Give each Worker a role. Allow reads by table and updates by column. |
 | Shared and dedicated databases | Alpha | Map several stores to one shard and give a busy store its own shard. An [experimental registry](#global-and-registry-services) can look up the placement at request time. |
 | Reports across databases | Experimental | [Combine counts, sums and averages](../compatibility/README.md#explicit-reads-across-tenants) for an explicit list of authorized tenants. Each tenant gets a separate read. |
-| Permissions by service | Planned | Let billing update invoices and let support read them. Give each service its own rights on the same database. |
 | Row-level access policies | Planned | Use a verified identity to restrict which accounts a support agent can see. Today your app authorizes the tenant. |
 | Usage attribution and quotas | Planned | Show how many rows each customer reads and writes. Refuse subsequent queries when a customer reaches a budget. A query can exceed the remaining budget before D1 reports its cost. |
 | Query caching | Planned | Reuse frequent reports within a freshness limit. Keep results separate by tenant and permissions. Today an app can publish [KV snapshots](../integrations/drizzle/timeseries.md#publish-a-disposable-snapshot) itself. |
@@ -116,6 +117,86 @@ const totals = await db.all(sql`
 - Each caller with this service binding has the same permissions. Keep raw D1 and [global bindings](#global-and-registry-services) out of the dashboard.
 - Use the [supported SELECT statements](../compatibility/README.md#gateway-sql-and-isolation). Joins and subqueries can only read listed tables. Writes, schema changes and `exec` are disabled.
 - To change access, edit `permissions.read`, run `check` and `generate`, then redeploy the private Worker with `.d1works/read-only.json`. The reporting app cannot choose a role at runtime.
+
+## Service roles
+
+A customer asks whether you received a payment. Support needs the invoice status. Billing needs the payment record and permission to mark the invoice paid. You want to keep the payment provider’s reference private and protect the invoice amount.
+
+The [billing example](../examples/billing) uses one D1 database, one private Gateway and two application Workers. The [Gateway configuration](../examples/billing/d1works.json) sets the permissions.
+
+```json
+{
+  "name": "billing-gateway",
+  "database": "00000000-0000-4000-8000-000000000002",
+  "migrations": "migrations",
+  "roles": {
+    "billing": {
+      "read": ["invoices", "payments"],
+      "update": { "invoices": ["status", "paid_at"] }
+    },
+    "support": { "read": ["invoices"] }
+  }
+}
+```
+
+### Assign each Worker a role
+
+Give each app a service binding to the named `Access` entrypoint. In [support.json](../examples/billing/support.json), `DB` points to the Gateway.
+
+```json
+{
+  "services": [
+    { "binding": "DB", "service": "billing-gateway", "entrypoint": "Access", "props": { "role": "support" } }
+  ]
+}
+```
+
+[billing.json](../examples/billing/billing.json) sets `props.role` to `billing`. Cloudflare passes the role to the Gateway through [`ctx.props`](https://developers.cloudflare.com/workers/runtime-apis/context/#props). The Gateway rejects a missing or unknown role. A request header or query parameter cannot select another role.
+
+[Support](../examples/billing/support.ts) uses a prepared statement.
+
+```ts
+const invoice = await d1works(env.DB).prepare(
+  'SELECT id, amount_cents, status, paid_at FROM invoices WHERE id = ?',
+).bind(id).first()
+```
+
+[Billing](../examples/billing/billing.ts) uses the standard Drizzle driver. After it finds a payment, it updates the invoice only if the invoice is still open.
+
+```ts
+const db = drizzle(d1works(env.DB))
+const paid = await db.update(invoices).set({ status: 'paid', paidAt: payment.receivedAt })
+  .where(and(eq(invoices.id, id), eq(invoices.status, 'open'))).returning().get()
+```
+
+The Gateway checks the table and columns. The billing code checks the payment and decides when the invoice can change. The same update through the support binding fails with `PERMISSION_DENIED`.
+
+### Run the payment example locally
+
+Copy [examples/billing](../examples/billing) into an empty directory outside this repository. The [migration](../examples/billing/migrations/0001_invoices.sql) creates two open invoices and one payment for invoice 1042. Use the sample database ID locally only. The example apps have no user authentication.
+
+```sh
+pnpm init
+pnpm add /path/to/d1works-gateway-0.1.0-alpha.3.tgz drizzle-orm@0.45.4
+pnpm add -D wrangler@4.166.0
+pnpm exec d1works-gateway check
+pnpm exec d1works-gateway generate
+pnpm exec wrangler d1 migrations apply DB --local --config .d1works/roles.json --persist-to .wrangler/state
+pnpm exec wrangler dev --local --config support.json --config .d1works/roles.json --persist-to .wrangler/state --port 0 --inspector-port 0
+```
+
+1. Open the URL that Wrangler prints. Support shows `"status":"open"` for invoice 1042.
+2. Stop Wrangler with Ctrl+C. Run the last command again with `billing.json` in place of `support.json`. Keep the same `--persist-to` directory.
+3. In another terminal, run `curl -X POST 'http://127.0.0.1:PORT/?id=1042'`. Replace `PORT` with the new port. The first request returns `{"updated":{"id":1042,"status":"paid","paidAt":1796126400}}`. A second request returns `{"updated":null}`. For invoice 1043, billing returns HTTP 404 because there is no payment.
+4. Stop Wrangler. Start support again and open its new URL. Invoice 1042 is now `paid`. Invoice 1043 is still `open`.
+
+### Set the limits of a role
+
+- `read` exposes **all rows and columns** of each listed table. An update grant also requires read access to that table. Keep sensitive fields in a separate table.
+- `UPDATE` requires a `WHERE` clause. The filter can match many rows. Use the app to authorize each user and validate new values. The Gateway rejects inserts, deletes, `exec` and [unsupported SQL](../compatibility/README.md#gateway-sql-and-isolation).
+- The CLI checks your local migrations. It rejects grants to update primary keys, generated columns, managed history and rollup tables, and tables with triggers or certain indirect writes. Verify the deployed schema before you enable access.
+- Keep the D1 binding and other roles out of the app. Restrict who can change the Worker deployments and their bindings. Service roles and tenant routing use separate configurations.
+- For a private deployment, use your own database ID and an unused Worker name. Run `check` and `generate` after each permission or schema change. Review `.d1works/roles.json` and deploy it with `pnpm exec wrangler deploy --config .d1works/roles.json`. Set the service name in each app’s binding to match the Gateway. Deploying can incur charges.
 
 ## Try the shipping queue
 
@@ -384,7 +465,7 @@ Never route requests to both copies at once.
 
 ### Global and registry services
 
-The tenant Worker binds only the configured shards. To use a separate unrestricted service, add a distinct `"global": "GLOBAL_D1_UUID"`, then run `pnpm exec d1works-gateway generate --global`. This emits `.d1works/global.json` for `<name>-global`. Keep this binding out of reporting and tenant applications. The deployed service determines permissions. Both read-only and global clients use `d1works(binding)`.
+The tenant Worker binds only the configured shards. To use a separate unrestricted service, add a distinct `"global": "GLOBAL_D1_UUID"`, then run `pnpm exec d1works-gateway generate --global`. This emits `.d1works/global.json` for `<name>-global`. Keep this binding out of restricted applications. The deployed service determines permissions. Read-only, service role and global clients all use `d1works(binding)`.
 
 For experimental live routing replace the entire `tenants` property with `"registry": "REGISTRY_D1_UUID"`. Use a dedicated registry database. Apply [global.sql](cli/global.sql) there and populate `shards` and `tenants` separately. Use the tenant migration count from `check` for each verified shard's version. The registry needs no tenant data. Each request or batch adds one D1 lookup. Routing requires an active tenant and a ready shard at that version. The gateway rejects global queries even though it has a registry binding. Adding a Worker binding requires redeployment.
 

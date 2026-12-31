@@ -60,6 +60,66 @@ test('read permissions expose only named ordinary tables from a single database'
   assert.deepEqual(read(generated.config), cfg)
 })
 
+test('service roles use a named entrypoint and validate all grants before generation', async t => {
+  const { dir, run, save } = setup(t)
+  const settings = read('examples/billing/d1works.json')
+  const migrations = join(dir, settings.migrations)
+  mkdirSync(migrations)
+  const schema = readFileSync('examples/billing/migrations/0001_invoices.sql', 'utf8')
+  writeFileSync(join(migrations, '001.sql'), schema)
+  save(settings)
+  const checked = await run('check')
+  assert.deepEqual(checked.roles, settings.roles)
+  assert.deepEqual(checked.readOnly, ['payments'])
+  const generated = await run('generate')
+  const cfg = read(generated.config)
+  assert.equal(cfg.main, 'worker/access.js')
+  assert.equal(cfg.vars.D1WORKS_SCOPE, 'roles')
+  assert.deepEqual(JSON.parse(cfg.vars.D1WORKS_ROLES), settings.roles)
+  assert.equal(cfg.d1_databases.length, 1)
+  assert.equal(cfg.d1_databases[0].binding, 'DB')
+  assert.equal(cfg.workers_dev || cfg.preview_urls, false)
+  await assert.rejects(run('generate', '--global'), /separate project/)
+  for (const change of [
+    { roles: {} }, { roles: null }, { roles: { '*': { read: ['invoices'] } } },
+    { permissions: { read: ['invoices'] } }, { tenants: {} }, { global: crypto.randomUUID() },
+    { roles: Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['role' + i, { read: ['invoices'] }])) },
+  ]) {
+    save({ ...settings, ...change })
+    await assert.rejects(run('generate'), /role|separate project/i)
+  }
+  const invalidColumns = [[], ['*'], ['id'], ['missing'], ['status', 'status'], ['rowid'], [42]]
+  for (const grant of [
+    { read: [] }, { read: ['missing'] }, { read: ['invoices'], delete: ['invoices'] },
+    { read: ['invoices'], update: { payments: ['provider_ref'] } },
+    { read: ['invoices'], update: {} }, { read: ['invoices'], update: null },
+    ...invalidColumns.map(invoices => ({ read: ['invoices'], update: { invoices } })),
+  ]) {
+    save({ ...settings, roles: { ...settings.roles, support: grant } })
+    await assert.rejects(run('generate'), /read|update|identifier|grant/i)
+  }
+  assert.deepEqual(read(generated.config), cfg)
+})
+
+test('update grants reject indirect writes, generated fields and managed tables', async t => {
+  const { dir, run, save } = setup(t)
+  const settings = read('examples/billing/d1works.json')
+  const migrations = join(dir, settings.migrations)
+  mkdirSync(migrations)
+  for (const [name, schema, error] of [
+    ['items', 'CREATE TABLE items(id INTEGER PRIMARY KEY, value INT AS (id+1))', /generated/],
+    ['items', 'CREATE TABLE items(value TEXT UNIQUE ON CONFLICT /* comment */ REPLACE)', /Replacement/],
+    ['items', 'CREATE TABLE items(value INT); CREATE TRIGGER t AFTER UPDATE ON items BEGIN SELECT 1; END;', /trigger/],
+    ['items', 'CREATE TABLE items(value INT UNIQUE); CREATE TABLE stock(x INT REFERENCES ITEMS(value) ON UPDATE CASCADE)', /Foreign key/],
+    ['items__history', 'CREATE TABLE items__history(value TEXT)', /managed/],
+    ['hourly', 'CREATE TABLE hourly(series TEXT, bucket INT, n INT, total INT, dirty INT)', /managed/],
+  ]) {
+    writeFileSync(join(migrations, '001.sql'), schema)
+    save({ ...settings, roles: { app: { read: [name], update: { [name]: [name === 'hourly' ? 'total' : 'value'] } } } })
+    await assert.rejects(run('check'), error)
+  }
+})
+
 test('config keeps tenant and global grants separate and never edits existing migrations', async t => {
   const { dir, run, config, save } = setup(t)
   const custom = join(dir, 'custom')

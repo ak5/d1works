@@ -60,7 +60,7 @@ export async function cli(args) {
   if (values.help || !command) return {
     usage: 'd1works-gateway <command> [--config d1works.json]',
     init: 'Create a tenant project and sample migration or use --migrations <directory>',
-    check: 'Validate migrations, D1 bindings and read permissions or tenant routes',
+    check: 'Validate migrations, D1 bindings and service roles, read permissions or tenant routes',
     generate: 'Copy the private Worker and generate Wrangler configuration',
     local: 'migrate:global, shard:create, tenant:create <id>, migrate:all, migrate:status, routes. See the fleet guide.',
   }

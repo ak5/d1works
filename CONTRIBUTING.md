@@ -54,11 +54,13 @@ nice -n 10 pnpm check
 nice -n 10 pnpm test:package
 ```
 
-The first command builds both products, runs the unit and integration tests, packs both archives and runs a combined smoke test. The second checks four configurations with and without Drizzle. The eight fixtures cover direct D1, tenant routing, read-only reporting and both products together. Each checks its CLI, application bundle and local D1 results.
+The first command builds both products, runs the unit and integration tests, packs both archives and runs a combined smoke test. The second checks five configurations with and without Drizzle. The ten fixtures cover direct D1, tenant routing, read-only reporting, service roles and both products together. Each checks its CLI, application bundle and local D1 results.
 
-Public CI uses no Cloudflare credentials. For a manual hosted check, sign in to Wrangler and set `CLOUDFLARE_ACCOUNT_ID` if needed. Run `nice -n 10 pnpm test:package:remote` with the same archives. Add `core`, `gateway` or `both` to select the packages. The `gateway` tests cover tenant and read-only configurations. Use `reader` to run only the read-only tests.
+Public CI uses no Cloudflare credentials. For a manual hosted check, sign in to Wrangler and set `CLOUDFLARE_ACCOUNT_ID` if needed. Run `nice -n 10 pnpm test:package:remote` with the same archives. Add `core`, `gateway` or `both` to select the packages. The `gateway` tests cover tenant routing, read-only reporting and service roles. Use `reader` or `roles` to test just one permission mode.
 
 Each fixture creates a disposable D1 database. Gateway tests also deploy a private Worker. The test uses remote bindings, checks the results through a separate Wrangler process and deletes the resources. This can incur charges. If the test stops early, check the printed name and the Worker with the same name plus `-gateway`.
+
+Use `nice -n 10 pnpm bench:roles:remote` to [compare service permissions](compatibility/service-permissions.md) with direct D1 and a fixed TypeScript RPC service. This benchmark deploys three additional private Workers with suffixes `-caller`, `-rpc` and `-reader`. It replaces `results/roles-remote.json`.
 
 ## Release
 

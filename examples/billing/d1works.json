@@ -1,0 +1,12 @@
+{
+  "name": "billing-gateway",
+  "database": "00000000-0000-4000-8000-000000000002",
+  "migrations": "migrations",
+  "roles": {
+    "billing": {
+      "read": ["invoices", "payments"],
+      "update": { "invoices": ["status", "paid_at"] }
+    },
+    "support": { "read": ["invoices"] }
+  }
+}

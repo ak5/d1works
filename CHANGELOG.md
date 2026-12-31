@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Give Workers different [service roles](gateway/README.md#service-roles) on one private Gateway. Allow reads by table and updates by column. The [billing example](examples/billing) uses both plain SQL and Drizzle. [Compare latency and D1 row counts](compatibility/service-permissions.md).
 - Give a reporting Worker [read-only access to selected tables](gateway/README.md#read-only-reports-on-one-database) in one D1 database. Use `permissions.read` in the Gateway configuration. No tenant keys are required.
 - Install D1Works for direct D1 access and D1Works Gateway for transparent tenant routing. Each package has a separate CLI and GitHub archive. You can use either one alone.
 - Import `d1works`, `aggregate` and `D1WorksError` from `d1works-gateway`. Use `d1works-gateway` for `d1works.json` projects. The `d1works` command handles direct SQL and Drizzle configurations.

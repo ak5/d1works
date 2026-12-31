@@ -9,9 +9,9 @@ function check(ok, message) {
   if (!ok) throw new Error(message)
 }
 
-function identifier(name) {
+function identifier(name, kind = 'tenant') {
   check(/^[a-z_][a-z0-9_]*$/.test(name) && !['rowid', '_rowid_', 'oid', 'tenant_id', '__proto__'].includes(name),
-    `Unsupported tenant identifier: ${name}`)
+    `Unsupported ${kind} identifier: ${name}`)
 }
 
 // Regenerate the exact allowed history objects. A suffix alone never grants the PK exception.
@@ -109,34 +109,57 @@ export function inspect(db) {
   return { tables, readOnly, keys, fingerprint }
 }
 
-function inspectReader(db, read) {
+function checkUpdates(db, name, sql, fields, writable) {
+  // Direct rollups can have application-defined names. Reserve their physical shape too.
+  check(!name.endsWith('__history') && !name.endsWith('__rollup')
+    && fields.map(c => c.name.toLowerCase()).join(',') !== 'series,bucket,n,total,dirty',
+    'Cannot update a managed table: ' + name)
+  check(!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE").get(name),
+    'Cannot update a table with triggers: ' + name)
+  // Conservatively include comments between keywords. REPLACE can implicitly delete another row.
+  check(!/\bon\b[\s\S]*\bconflict\b[\s\S]*\breplace\b/i.test(sql), 'Replacement conflict policy on ' + name)
+  const cascade = db.prepare(`SELECT 1 FROM pragma_table_list t, pragma_foreign_key_list(t.name, 'main') fk
+    WHERE t.schema='main' AND t.type='table' AND fk."table"=? COLLATE NOCASE
+    AND fk.on_update NOT IN ('NO ACTION', 'RESTRICT')`).get(name)
+  check(!cascade, 'Foreign key update action on ' + name)
+  for (const column of writable) {
+    check(typeof column === 'string', 'Expected an update column name')
+    identifier(column, 'update')
+    const field = fields.find(c => c.name === column)
+    check(field && !field.pk && !field.hidden, `Cannot update unknown, key or generated column ${name}.${column}`)
+  }
+}
+
+function inspectPermissions(db, { read, update }) {
   const tables = {}
   const schema = []
   const lookup = db.prepare(`SELECT sql FROM main.sqlite_schema
-    WHERE name = ? AND name IN (SELECT name FROM pragma_table_list WHERE schema='main' AND type='table')`)
-  const fields = db.prepare("SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid")
+    WHERE type='table' AND name = ? AND name IN (SELECT name FROM pragma_table_list WHERE schema='main' AND type='table')`)
+  const fields = db.prepare("SELECT name,pk,hidden FROM pragma_table_xinfo(?, 'main') ORDER BY cid")
   for (const name of read) {
     check(typeof name === 'string' && /^[a-z_][a-z0-9_]*$/.test(name)
       && !/^(sqlite_|_cf_|_d1works_|d1_migrations$|__drizzle_migrations$)/.test(name),
       'Expected a lowercase application table name in permissions.read')
-    identifier(name)
+    identifier(name, 'read')
     check(!Object.hasOwn(tables, name), `Duplicate read permission for ${name}`)
     const table = lookup.get(name)
     check(table, `Expected an ordinary table for read permission: ${name}`)
-    const columns = fields.all(name).map(c => c.name)
-    check(!columns.some(c => c.toLowerCase() === 'tenant_id'),
+    const columns = fields.all(name)
+    check(!columns.some(c => c.name.toLowerCase() === 'tenant_id'),
       `Use tenant routing for ${name}. Read permissions expose every row`)
-    tables[name] = columns
+    if (update?.has(name)) checkUpdates(db, name, table.sql, columns, update.get(name))
+    tables[name] = columns.map(c => c.name)
     schema.push(table.sql)
   }
-  return { tables, readOnly: read, fingerprint: createHash('sha256').update(JSON.stringify(schema)).digest('hex') }
+  return { tables, readOnly: read.filter(name => !update?.has(name)),
+    fingerprint: createHash('sha256').update(JSON.stringify(schema)).digest('hex') }
 }
 
-export async function discover(directory, read) {
+export async function discover(directory, permissions) {
   const db = new DatabaseSync(':memory:')
   try {
-    const { sources, nested } = await replay(db, directory, read ? '' : 'tenant ')
-    const result = read ? inspectReader(db, read) : inspect(db)
+    const { sources, nested } = await replay(db, directory, permissions ? '' : 'tenant ')
+    const result = permissions ? inspectPermissions(db, permissions) : inspect(db)
     check(Object.keys(result.tables).length, 'No tenant tables found')
     return { ...result, migrations: await manifest(...sources), ...(nested ? { nested } : {}) }
   } finally {
