@@ -1,0 +1,52 @@
+name: Verify alpha
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUSTUP_TOOLCHAIN: 1.99.1
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.21.0
+          cache: pnpm
+      - run: nice -n 10 pnpm install --frozen-lockfile
+      - run: nice -n 10 rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rustfmt,clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: worker
+        with:
+          path: ~/.cargo/bin/worker-build
+          key: worker-build-0.10.0-linux-1.99.1
+      - if: steps.worker.outputs.cache-hit != 'true'
+        run: nice -n 10 cargo install worker-build --version 0.10.0 --locked -j 2
+      - run: nice -n 10 cargo fmt --manifest-path rust/Cargo.toml --check
+      - run: nice -n 10 cargo clippy --locked --all-features --manifest-path rust/Cargo.toml -- -D warnings
+      - run: nice -n 10 pnpm check
+      - run: nice -n 10 pnpm test:package
+      - name: Checksum the tested package
+        working-directory: .wrangler
+        run: sha256sum d1works-*.tgz > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: d1works
+          if-no-files-found: error
+          include-hidden-files: true
+          path: |
+            .wrangler/d1works-*.tgz
+            .wrangler/SHA256SUMS

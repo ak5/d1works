@@ -1,0 +1,78 @@
+{
+  "name": "d1works",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "files": [
+    "dist",
+    "cli/*.mjs",
+    "cli/*.sql",
+    "rust/build/index.js",
+    "rust/build/index_bg.js",
+    "rust/build/index_bg.wasm",
+    "rust/build/snippets",
+    "rust/build/package.json",
+    "examples/prompts"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./drizzle": {
+      "types": "./dist/integrations/drizzle.d.ts",
+      "import": "./dist/integrations/drizzle.js"
+    }
+  },
+  "scripts": {
+    "build:rust": "cd rust && RUSTFLAGS=\"--remap-path-prefix=$HOME=/build\" worker-build --release . --locked",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "pnpm build:ts && pnpm build:rust",
+    "test": "node --test --test-concurrency=1 test.mjs 'compatibility/*.test.mjs'",
+    "test:binding": "node --test --test-concurrency=1 compatibility/binding.test.mjs",
+    "test:drizzle": "node --test --test-concurrency=1 compatibility/drizzle.test.mjs",
+    "test:types": "tsc --noEmit -p compatibility/tsconfig.json",
+    "test:sharding": "node --test --test-concurrency=1 compatibility/sharding.test.mjs compatibility/alpha-routing.test.mjs",
+    "test:isolation": "pnpm test:sharding",
+    "test:migrations": "node --test --test-concurrency=1 compatibility/migrations.test.mjs",
+    "check": "pnpm build && pnpm build:bench && pnpm test:types && cargo test --locked --manifest-path rust/Cargo.toml -j 2 && pnpm test && pnpm test:smoke",
+    "cli": "node cli/index.mjs",
+    "bench": "node bench.mjs",
+    "bench:drizzle": "node compatibility/bench.mjs",
+    "bench:sharding": "node compatibility/bench.mjs --sharding",
+    "bench:remote": "node bench.mjs --remote",
+    "test:smoke": "pnpm pack --pack-destination .wrangler && node compatibility/remote.mjs",
+    "bench:extensions": "node compatibility/extensions-bench.mjs",
+    "bench:drizzle:remote": "node compatibility/remote.mjs --remote",
+    "reports": "node compatibility/reports.mjs",
+    "build:bench": "cd rust && RUSTFLAGS=\"--remap-path-prefix=$HOME=/build\" worker-build --release --out-dir bench-build . --locked --features bench",
+    "test:package": "node compatibility/package.mjs"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "0.45.4"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-orm": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261227.1",
+    "drizzle-orm": "0.45.4",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261119.0-beta",
+    "typescript": "5.9.3",
+    "wrangler": "4.166.0"
+  },
+  "license": "MIT",
+  "description": "Tenant routing, temporal queries and time-series helpers for Cloudflare D1 and Drizzle.",
+  "repository": "github:ak5/d1works",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "pnpm@10.32.1",
+  "bin": {
+    "d1works": "./cli/index.mjs"
+  }
+}

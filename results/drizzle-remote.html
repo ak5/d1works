@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>D1Works · Cloudflare · Drizzle and raw · 64 rows per tenant</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1600px;padding:clamp(16px,4vw,54px);font:15px/1.55 system-ui;color:#182e37;background:#f4f7f6}
+h1{font-size:clamp(28px,4vw,44px);letter-spacing:-.04em;margin:0}p{max-width:100ch;color:#49616c}small,summary,a{font-weight:650;color:#006b5a}
+section,form{border:1px solid #d7e1df;background:white;border-radius:12px;margin:22px 0;overflow:auto}
+form{padding:18px}.controls{display:flex;gap:14px;flex-wrap:wrap;align-items:end}label,th{font-size:13px;font-weight:600}
+input,select,button{display:block;max-width:100%;padding:8px;border:1px solid #abbdc0;border-radius:6px;background:white;font:inherit;color:inherit}
+input{width:135px}button,summary{cursor:pointer}details{margin-top:14px}button{background:#006b5a;color:white;border:0}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%;font-size:13px;white-space:nowrap}
+th,td{padding:11px 12px;text-align:right;border-bottom:1px solid #e2eae8}th{background:#e9f1ef;text-align:right}
+tr>:first-child{text-align:left;position:sticky;left:0;background:#eff5f3}td small{display:block}tr:hover td{background-color:#e6f7f2}
+td.good{color:#006b5a}td.bad{color:#ac3410;font-weight:bold}td.cost{font-weight:650;background:#eff9f6}
+details table{width:auto;margin-top:12px}details label{font-size:0}details input{font-size:13px}
+details td{padding:5px 10px}input:invalid{outline:2px solid #ac3410}
+</style></head><body>
+<small>D1Works / Cloudflare · Drizzle and raw · 64 rows per tenant · 2026-12-31</small>
+<h1>Query performance and cost</h1>
+<p>Each row models one workload in isolation. Local results are directional estimates. Confirm row counts and CPU on deployed D1 before budgeting.</p>
+<form id="model">
+<div class="controls">
+<label>Workload<select id="filter"><option value="">All workloads</option><option>point</option><option>page</option><option>join</option><option>batch8</option><option>update</option></select></label>
+<label>Operations / day<input id="volume" type="number" min="0" step="any" value="10000" required></label>
+<label>Worker requests / op<input id="requests" type="number" min="0" step="any" value="1" required></label>
+<label>Missing CPU ms / op<input id="fallback" type="number" min="0" step="any" value="2" required></label>
+<label>KV refreshes / day<input id="refresh" type="number" min="0" step="any" value="0" required></label>
+<label>Minimum projected GB<input id="storageFloor" type="number" min="0" step="any" value="0" required></label>
+<button type="reset">Reset defaults</button>
+</div>
+<details><summary>Adjust remaining allowances and prices</summary>
+<table><thead><tr><th>Resource</th><th>Free remaining / day</th><th>Paid remaining / month</th><th>USD per M or GB-month</th></tr></thead>
+<tbody><tr><th>Rows read</th>
+<td><label>Rows read Free<input id="readFree" type="number" min="0" step="any" value="5000000" required></label></td>
+<td><label>Rows read Paid<input id="readPaid" type="number" min="0" step="any" value="25000000000" required></label></td>
+<td><label>Rows read price<input id="readRate" type="number" min="0" step="any" value="0.001" required></label></td></tr><tr><th>Rows written</th>
+<td><label>Rows written Free<input id="writeFree" type="number" min="0" step="any" value="100000" required></label></td>
+<td><label>Rows written Paid<input id="writePaid" type="number" min="0" step="any" value="50000000" required></label></td>
+<td><label>Rows written price<input id="writeRate" type="number" min="0" step="any" value="1" required></label></td></tr><tr><th>Worker requests</th>
+<td><label>Worker requests Free<input id="requestFree" type="number" min="0" step="any" value="100000" required></label></td>
+<td><label>Worker requests Paid<input id="requestPaid" type="number" min="0" step="any" value="10000000" required></label></td>
+<td><label>Worker requests price<input id="requestRate" type="number" min="0" step="any" value="0.3" required></label></td></tr><tr><th>Worker CPU ms</th>
+<td>10 ms / request</td>
+<td><label>Worker CPU ms Paid<input id="cpuPaid" type="number" min="0" step="any" value="30000000" required></label></td>
+<td><label>Worker CPU ms price<input id="cpuRate" type="number" min="0" step="any" value="0.02" required></label></td></tr><tr><th>KV reads</th>
+<td><label>KV reads Free<input id="kvReadFree" type="number" min="0" step="any" value="100000" required></label></td>
+<td><label>KV reads Paid<input id="kvReadPaid" type="number" min="0" step="any" value="10000000" required></label></td>
+<td><label>KV reads price<input id="kvReadRate" type="number" min="0" step="any" value="0.5" required></label></td></tr><tr><th>KV writes</th>
+<td><label>KV writes Free<input id="kvWriteFree" type="number" min="0" step="any" value="1000" required></label></td>
+<td><label>KV writes Paid<input id="kvWritePaid" type="number" min="0" step="any" value="1000000" required></label></td>
+<td><label>KV writes price<input id="kvWriteRate" type="number" min="0" step="any" value="5" required></label></td></tr><tr><th>Object requests</th>
+<td><label>Object requests Free<input id="doReqFree" type="number" min="0" step="any" value="100000" required></label></td>
+<td><label>Object requests Paid<input id="doReqPaid" type="number" min="0" step="any" value="1000000" required></label></td>
+<td><label>Object requests price<input id="doReqRate" type="number" min="0" step="any" value="0.15" required></label></td></tr><tr><th>Storage GB</th>
+<td><label>Storage GB Free<input id="storageFree" type="number" min="0" step="any" value="5" required></label></td>
+<td><label>Storage GB Paid<input id="storagePaid" type="number" min="0" step="any" value="5" required></label></td>
+<td><label>Storage GB price<input id="storageRate" type="number" min="0" step="any" value="0.75" required></label></td></tr></tbody></table>
+<p>Storage allowances are total GB and the storage price is per GB-month. Enter remaining account capacity after other workloads. Paid shows additional monthly usage above that allowance, excluding the $5 subscription.</p>
+</details></form>
+<section aria-label="Results" tabindex="0"><table>
+<thead><tr><th>Path / workload</th><th>Free limits</th><th>Paid / 30 days</th><th>p95 ms</th><th>p50 ms</th><th>p99 ms</th><th>Ops/s</th><th>Worker ms</th><th>Gateway calls</th><th>Registry reads</th><th>SQL ms</th><th>Reads</th><th>Writes</th><th>CPU ms</th><th>Reply B</th><th>DB bytes</th><th>Samples</th><th>Errors</th></tr></thead>
+<tbody id="results"><tr><td>direct raw<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 33.56354060362928%,transparent 0)">71.2664</td>
+<td>61.3759</td><td>71.2664</td><td>15.9951</td><td>10.3</td><td>0</td><td>0</td><td>0.138</td><td>1</td><td>0</td><td>—</td><td>38</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct Drizzle<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 33.13989320411382%,transparent 0)">70.3668</td>
+<td>63.4395</td><td>70.3668</td><td>15.615</td><td>10.6</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>38</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway raw<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 32.00258609237614%,transparent 0)">67.952</td>
+<td>64.5126</td><td>67.952</td><td>15.4201</td><td>15</td><td>1</td><td>0</td><td>0.1215</td><td>1</td><td>0</td><td>—</td><td>38</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway Drizzle<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 32.5502920984259%,transparent 0)">69.1149</td>
+<td>65.3992</td><td>69.1149</td><td>15.249</td><td>14.6</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>38</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard raw<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 37.942085974139395%,transparent 0)">80.5635</td>
+<td>63.8622</td><td>80.5635</td><td>15.1983</td><td>11.4</td><td>0</td><td>0</td><td>0.1577</td><td>1</td><td>0</td><td>—</td><td>38</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard Drizzle<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 49.70358005463941%,transparent 0)">105.537</td>
+<td>64.7729</td><td>105.537</td><td>14.6297</td><td>11.4</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>38</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant raw<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 35.68801733698394%,transparent 0)">75.7773</td>
+<td>66.3494</td><td>75.7773</td><td>14.6564</td><td>17.6</td><td>1</td><td>0</td><td>0.2133</td><td>1</td><td>0</td><td>—</td><td>38</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant Drizzle<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 45.571307621758706%,transparent 0)">96.7628</td>
+<td>66.4228</td><td>96.7628</td><td>14.2012</td><td>16.9</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>38</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry raw<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 40.233674030882895%,transparent 0)">85.4293</td>
+<td>78.6276</td><td>85.4293</td><td>12.5937</td><td>29.6</td><td>1</td><td>2</td><td>0.2043</td><td>1</td><td>0</td><td>—</td><td>38</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry Drizzle<small>point</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 42.80493355359543%,transparent 0)">90.8889</td>
+<td>81.6515</td><td>90.8889</td><td>12.3436</td><td>31.1</td><td>1</td><td>2</td><td>—</td><td>—</td><td>—</td><td>—</td><td>38</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct raw<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 52.56090807940575%,transparent 0)">111.604</td>
+<td>60.4465</td><td>111.604</td><td>15.4062</td><td>8.7</td><td>0</td><td>0</td><td>0.1415</td><td>16</td><td>0</td><td>—</td><td>607</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct Drizzle<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 37.29088672814958%,transparent 0)">79.1807</td>
+<td>59.7385</td><td>79.1807</td><td>16.074</td><td>10.6</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>607</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway raw<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 31.734649982725177%,transparent 0)">67.383</td>
+<td>62.8265</td><td>67.383</td><td>15.797</td><td>13.9</td><td>1</td><td>0</td><td>0.1397</td><td>16</td><td>0</td><td>—</td><td>607</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway Drizzle<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 32.90353065668876%,transparent 0)">69.865</td>
+<td>61.6636</td><td>69.865</td><td>15.8255</td><td>13.9</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>607</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard raw<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 30.337294853615333%,transparent 0)">64.416</td>
+<td>59.4484</td><td>64.416</td><td>16.7273</td><td>9.6</td><td>0</td><td>0</td><td>0.1818</td><td>16</td><td>0</td><td>—</td><td>607</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard Drizzle<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 100%,transparent 0)">212.3327</td>
+<td>60.6429</td><td>212.3327</td><td>13.0194</td><td>10.2</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>607</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant raw<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 60.37078159258504%,transparent 0)">128.1869</td>
+<td>64.5855</td><td>128.1869</td><td>14.2385</td><td>21</td><td>1</td><td>0</td><td>0.193</td><td>16</td><td>0</td><td>—</td><td>607</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant Drizzle<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 32.38928299078142%,transparent 0)">68.773</td>
+<td>64.9878</td><td>68.773</td><td>15.4412</td><td>16.2</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>607</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry raw<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 39.59599554678302%,transparent 0)">84.0753</td>
+<td>76.0052</td><td>84.0753</td><td>12.9504</td><td>29.5</td><td>1</td><td>2</td><td>0.5072</td><td>16</td><td>0</td><td>—</td><td>607</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry Drizzle<small>page</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 41.151671078615635%,transparent 0)">87.3785</td>
+<td>75.2588</td><td>87.3785</td><td>13.1409</td><td>27.5</td><td>1</td><td>2</td><td>—</td><td>—</td><td>—</td><td>—</td><td>607</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct raw<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 40.27048748292606%,transparent 0)">85.5074</td>
+<td>62.3017</td><td>85.5074</td><td>15.3746</td><td>12.4</td><td>0</td><td>0</td><td>0.1749</td><td>32</td><td>0</td><td>—</td><td>799</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct Drizzle<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 30.349834136952317%,transparent 0)">64.4426</td>
+<td>59.5288</td><td>64.4426</td><td>16.6796</td><td>8.5</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>799</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway raw<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 51.24885586987724%,transparent 0)">108.8181</td>
+<td>66.0683</td><td>108.8181</td><td>14.0339</td><td>22.3</td><td>1</td><td>0</td><td>0.188</td><td>32</td><td>0</td><td>—</td><td>799</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway Drizzle<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 35.249495639410675%,transparent 0)">74.8462</td>
+<td>65.6135</td><td>74.8462</td><td>15.1077</td><td>15.3</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>799</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard raw<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 43.244770168692455%,transparent 0)">91.8228</td>
+<td>62.8267</td><td>91.8228</td><td>14.96</td><td>11.1</td><td>0</td><td>0</td><td>0.2277</td><td>32</td><td>0</td><td>—</td><td>799</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard Drizzle<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 32.06555754911683%,transparent 0)">68.0857</td>
+<td>61.0677</td><td>68.0857</td><td>16.0225</td><td>10.1</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>799</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant raw<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 34.98102875897365%,transparent 0)">74.2762</td>
+<td>66.5733</td><td>74.2762</td><td>14.9409</td><td>17</td><td>1</td><td>0</td><td>0.3257</td><td>32</td><td>0</td><td>—</td><td>799</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant Drizzle<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 33.87922065271796%,transparent 0)">71.9367</td>
+<td>67.2865</td><td>71.9367</td><td>14.8209</td><td>18</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>799</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry raw<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 41.26322949140937%,transparent 0)">87.6153</td>
+<td>79.0142</td><td>87.6153</td><td>12.3479</td><td>30.9</td><td>1</td><td>2</td><td>0.2623</td><td>32</td><td>0</td><td>—</td><td>799</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry Drizzle<small>join</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 42.2516937793166%,transparent 0)">89.7142</td>
+<td>77.1598</td><td>89.7142</td><td>12.5644</td><td>29.9</td><td>1</td><td>2</td><td>—</td><td>—</td><td>—</td><td>—</td><td>799</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct raw<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 34.9268100752175%,transparent 0)">74.161</td>
+<td>63.0139</td><td>74.161</td><td>15.7274</td><td>10.3</td><td>0</td><td>0</td><td>0.28</td><td>8</td><td>0</td><td>—</td><td>313</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct Drizzle<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 33.10149073640944%,transparent 0)">70.2853</td>
+<td>62.5811</td><td>70.2853</td><td>15.9204</td><td>9.8</td><td>0</td><td>0</td><td>0.3113</td><td>8</td><td>0</td><td>—</td><td>313</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway raw<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 41.0344413775598%,transparent 0)">87.1295</td>
+<td>67.0168</td><td>87.1295</td><td>14.6188</td><td>15.9</td><td>1</td><td>0</td><td>0.2777</td><td>8</td><td>0</td><td>—</td><td>313</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway Drizzle<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 58.18690562649718%,transparent 0)">123.5498</td>
+<td>69.5105</td><td>123.5498</td><td>12.9073</td><td>26.3</td><td>1</td><td>0</td><td>0.4507</td><td>8</td><td>0</td><td>—</td><td>313</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard raw<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 36.14859545732494%,transparent 0)">76.7553</td>
+<td>62.9972</td><td>76.7553</td><td>15.3837</td><td>10.8</td><td>0</td><td>0</td><td>0.3391</td><td>8</td><td>0</td><td>—</td><td>313</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard Drizzle<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 37.5275634052234%,transparent 0)">79.6833</td>
+<td>63.5905</td><td>79.6833</td><td>15.106</td><td>12.1</td><td>0</td><td>0</td><td>0.3166</td><td>8</td><td>0</td><td>—</td><td>313</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant raw<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 35.96001546799199%,transparent 0)">76.3549</td>
+<td>69.0004</td><td>76.3549</td><td>14.326</td><td>18.4</td><td>1</td><td>0</td><td>0.3232</td><td>8</td><td>0</td><td>—</td><td>313</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant Drizzle<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 36.72204690799371%,transparent 0)">77.9729</td>
+<td>65.8624</td><td>77.9729</td><td>14.8125</td><td>17.1</td><td>1</td><td>0</td><td>0.3259</td><td>8</td><td>0</td><td>—</td><td>313</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry raw<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 65.14493252191832%,transparent 0)">138.324</td>
+<td>82.2389</td><td>138.324</td><td>11.5417</td><td>34.4</td><td>1</td><td>2</td><td>0.3129</td><td>8</td><td>0</td><td>—</td><td>313</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry Drizzle<small>batch8</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 39.032787454337104%,transparent 0)">82.8794</td>
+<td>77.9353</td><td>82.8794</td><td>12.7238</td><td>27.2</td><td>1</td><td>2</td><td>0.5068</td><td>8</td><td>0</td><td>—</td><td>313</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct raw<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 33.99132820369807%,transparent 0)">72.1747</td>
+<td>65.2928</td><td>72.1747</td><td>15.2422</td><td>9.9</td><td>0</td><td>0</td><td>0.1556</td><td>2</td><td>1</td><td>—</td><td>45.2</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>direct Drizzle<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 34.72078482265342%,transparent 0)">73.7236</td>
+<td>66.2502</td><td>73.7236</td><td>15.1636</td><td>11.5</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>45.2</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway raw<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 60.44046421505582%,transparent 0)">128.3349</td>
+<td>65.4699</td><td>128.3349</td><td>13.91</td><td>21.9</td><td>1</td><td>0</td><td>0.1436</td><td>2</td><td>1</td><td>—</td><td>45.2</td><td>20,480</td><td>10</td>
+<td class="good">0</td></tr><tr><td>gateway Drizzle<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 38.803528852449716%,transparent 0)">82.3926</td>
+<td>66.9799</td><td>82.3926</td><td>14.5126</td><td>16.5</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>45.2</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard raw<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 30.98221433232332%,transparent 0)">65.7854</td>
+<td>63.0272</td><td>65.7854</td><td>15.8079</td><td>11.3</td><td>0</td><td>0</td><td>0.1516</td><td>2</td><td>1</td><td>—</td><td>45.2</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>on shard Drizzle<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 33.86495436272757%,transparent 0)">71.9064</td>
+<td>65.725</td><td>71.9064</td><td>15.2748</td><td>12.3</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>45.2</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant raw<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 39.2766457851754%,transparent 0)">83.3972</td>
+<td>68.9828</td><td>83.3972</td><td>14.2284</td><td>19.6</td><td>1</td><td>0</td><td>0.18</td><td>2</td><td>1</td><td>—</td><td>45.2</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>tenant Drizzle<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 45.53604456673265%,transparent 0)">96.6879</td>
+<td>66.6894</td><td>96.6879</td><td>13.8599</td><td>22.1</td><td>1</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>45.2</td><td>—</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry raw<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 39.679453248999984%,transparent 0)">84.2525</td>
+<td>77.9024</td><td>84.2525</td><td>12.7519</td><td>28.8</td><td>1</td><td>2</td><td>0.185</td><td>2</td><td>1</td><td>—</td><td>45.2</td><td>106,496</td><td>10</td>
+<td class="good">0</td></tr><tr><td>registry Drizzle<small>update</small></td><td></td><td class="cost"></td>
+<td style="background-image:linear-gradient(to right,#bce6db 38.846758649889416%,transparent 0)">82.4844</td>
+<td>79.5638</td><td>82.4844</td><td>12.6287</td><td>29</td><td>1</td><td>2</td><td>—</td><td>—</td><td>—</td><td>—</td><td>45.2</td><td>—</td><td>10</td>
+<td class="good">0</td></tr></tbody></table></section>
+<p>Client percentiles include transport. Worker time averages execution through the database response. The calculator adds the separate registry read control to query reads where applicable. Use matching raw rows for Drizzle calls without counters. Edge clocks advance only with I/O. Bars compare p95 across all paths. Reads, writes, SQL time, CPU and response bytes are means per operation. DB bytes show the measured database footprint. A dash means unavailable. Pricing excludes rows with errors.</p>
+<p>Monthly cost uses 30 identical days and the larger of measured database size and projected GB. Free checks average CPU against 10 ms per request and storage against 500 MB per database. Averages can hide CPU spikes. KV includes one lookup per operation plus configured writes. Excludes refresh SQL, KV storage and Object duration. Objects use $0.20/GB-month and a 1 GB Free limit.</p>
+<p><a href="https://developers.cloudflare.com/d1/platform/pricing/">D1 pricing</a> · <a href="https://developers.cloudflare.com/workers/platform/pricing/">Workers pricing</a> · <a href="https://developers.cloudflare.com/d1/platform/limits/">D1 limits</a></p>
+<script>
+const metrics = [{"path":"direct raw","reads":1,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"direct Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"gateway raw","reads":1,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"gateway Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"on shard raw","reads":1,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"on shard Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"tenant raw","reads":1,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"tenant Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"registry raw","reads":3,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"registry Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"direct raw","reads":16,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"direct Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"gateway raw","reads":16,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"gateway Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"on shard raw","reads":16,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"on shard Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"tenant raw","reads":16,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"tenant Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"registry raw","reads":18,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"registry Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"direct raw","reads":32,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"direct Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"gateway raw","reads":32,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"gateway Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"on shard raw","reads":32,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"on shard Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"tenant raw","reads":32,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"tenant Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"registry raw","reads":34,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"registry Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"direct raw","reads":8,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"direct Drizzle","reads":8,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"gateway raw","reads":8,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"gateway Drizzle","reads":8,"writes":0,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"on shard raw","reads":8,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"on shard Drizzle","reads":8,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"tenant raw","reads":8,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"tenant Drizzle","reads":8,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"registry raw","reads":10,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"registry Drizzle","reads":10,"writes":0,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"direct raw","reads":2,"writes":1,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"direct Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"gateway raw","reads":2,"writes":1,"cpuMs":null,"sizeAfter":20480,"errors":0},{"path":"gateway Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"on shard raw","reads":2,"writes":1,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"on shard Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"tenant raw","reads":2,"writes":1,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"tenant Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0},{"path":"registry raw","reads":4,"writes":1,"cpuMs":null,"sizeAfter":106496,"errors":0},{"path":"registry Drizzle","reads":null,"writes":null,"cpuMs":null,"sizeAfter":null,"errors":0}]
+const model = document.getElementById('model')
+const get = id => model.elements.namedItem(id).valueAsNumber
+function refresh() {
+  const valid = model.checkValidity()
+  const volume = get('volume')
+  const requests = get('requests')
+  const filter = document.getElementById('filter').value
+  for (const [i,row] of Array.from(document.getElementById('results').rows).entries()) {
+    row.hidden = filter && filter !== row.querySelector('small').textContent
+    const {path,reads,writes,cpuMs,sizeAfter,errors} = metrics[i]
+    const [,status,cost] = row.cells
+    status.className = ''
+    if (errors) {
+      status.className = 'bad'
+      status.textContent = cost.textContent = 'Run failed'
+      continue
+    }
+    if (!valid || !Number.isFinite(reads) || !Number.isFinite(writes)) {
+      status.textContent = cost.textContent = valid ? 'No counts' : 'Check inputs'
+      continue
+    }
+    const cpu = requests ? (cpuMs ?? get('fallback')) : 0
+    const gb = Math.max(get('storageFloor'), (sizeAfter ?? 0) / 1e9)
+    const limits = []
+    const kv = path === 'kv' || path === 'miss'
+    const object = path === 'object'
+    let usd = Math.max(0,gb-get('storagePaid')) * (object ? 0.20 : get('storageRate'))
+    if (gb > Math.min(object ? 1 : 0.5,get('storageFree'))) limits.push('storage')
+    if (volume && cpu > 10*requests) limits.push('CPU')
+    for (const [id,units] of Object.entries({read:reads,write:writes,request:requests,cpu})) {
+      const daily = units * volume
+      if (id !== 'cpu' && daily > get(id+'Free')) limits.push(id+'s')
+      usd += Math.max(0,daily*30-get(id+'Paid')) * get(id+'Rate') / 1e6
+    }
+    for (const [id,daily] of [['kvRead',kv?volume:0],['kvWrite',kv?get('refresh'):0],['doReq',object?volume:0]]) {
+      if(daily>get(id+'Free'))limits.push(id)
+      usd += Math.max(0,daily*30-get(id+'Paid'))*get(id+'Rate')/1e6
+    }
+    status.textContent = limits.length ? limits.join(', ') : 'Within model'
+    status.className = limits.length ? 'bad' : 'good'
+    cost.textContent = gb > 10 ? 'Over 10 GB' : '$' + usd.toFixed(usd>0 && usd<0.01 ? 5 : 2)
+  }
+}
+model.addEventListener('input',refresh)
+model.addEventListener('reset',()=>queueMicrotask(refresh))
+model.addEventListener('submit',e=>e.preventDefault())
+refresh()
+</script></body></html>

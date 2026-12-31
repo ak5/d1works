@@ -1,0 +1,49 @@
+function identifier(name: string) {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw new Error('Invalid SQL identifier')
+  return `"${name}"`
+}
+
+export function rollupTable(name: string, tenant: boolean) {
+  return `CREATE TABLE ${identifier(name)} (${tenant ? 'tenant_id TEXT NOT NULL,' : ''}series TEXT NOT NULL, bucket INTEGER NOT NULL, n INTEGER NOT NULL,
+       total INTEGER NOT NULL, dirty INTEGER NOT NULL, PRIMARY KEY(${tenant ? 'tenant_id,' : ''}series,bucket)) WITHOUT ROWID`
+}
+
+export function rollupDDL(name: string, config: {
+  source: string
+  series: string
+  timestamp: string
+  value: string
+  mode: 'immediate' | 'deferred'
+  tenant?: boolean
+}) {
+  const { mode, tenant = false } = config
+  if (mode !== 'immediate' && mode !== 'deferred') throw new Error('Invalid maintenance mode')
+  const source = identifier(config.source)
+  const view = identifier(name)
+  if ([source, view].some(s => s.toLowerCase() === '"__d1works_chosen"')) throw new Error('Reserved view name')
+  const scope = tenant ? 'tenant_id,' : ''
+  const group = tenant ? '1,2,3' : '1,2'
+  const owner = (row: string) => tenant ? row + '.tenant_id,' : ''
+  const key = identifier(config.series), at = identifier(config.timestamp), amount = identifier(config.value)
+  const hour = (t: string) => `(${t} - ((${t} % 3600 + 3600) % 3600))`
+  const mark = (row: 'OLD' | 'NEW') => `
+    INSERT INTO ${view} VALUES (${owner(row)}${row}.${key}, ${hour(row + '.' + at)}, 0, 0, 1)
+    ON CONFLICT DO UPDATE SET dirty=1 WHERE dirty=0;`
+  const oldKey = `${tenant ? 'tenant_id=OLD.tenant_id AND ' : ''}series=OLD.${key} AND bucket=${hour('OLD.' + at)}`
+  const remove = mode === 'deferred' ? mark('OLD') : `
+    DELETE FROM ${view} WHERE ${oldKey} AND n=1;
+    UPDATE ${view} SET n=n-1, total=total-OLD.${amount} WHERE ${oldKey};`
+  const add = mode === 'deferred' ? mark('NEW') : `
+    INSERT INTO ${view} VALUES (${owner('NEW')}NEW.${key}, ${hour('NEW.' + at)}, 1, NEW.${amount}, 0)
+    ON CONFLICT DO UPDATE SET n=n+1, total=total+excluded.total;`
+  const trigger = (event: string, body: string) =>
+    `CREATE TRIGGER ${identifier(name + '_' + event)} AFTER ${event} ON ${source} BEGIN ${body} END`
+  const build = `INSERT INTO ${view} SELECT ${scope}${key}, ${hour(at)}, count(*), sum(${amount}), 0 FROM ${source}`
+  const migration = [
+    rollupTable(name, tenant),
+    `${build} GROUP BY ${group}`,
+    trigger('INSERT', add), trigger('DELETE', remove), trigger('UPDATE', remove + add),
+  ]
+
+  return { migration, source, view, key, at, amount, build, group }
+}

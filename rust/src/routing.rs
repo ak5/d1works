@@ -1,0 +1,743 @@
+use crate::sql::Statement;
+use serde::Deserialize;
+use sqlite3_parser::{
+    Bump, FallibleIterator,
+    ast::{fmt::ToTokens, *},
+    lexer::{
+        Scanner,
+        sql::{Parser, TokenType::*, Tokenizer},
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::{Display, Formatter},
+};
+
+type Checked<T> = Result<T, &'static str>;
+type Tables = BTreeMap<String, Vec<String>>;
+const UNSUPPORTED: &str = "Unsupported tenant SQL";
+const INVALID: &str = "Invalid tenant SQL";
+const HIDDEN: &str = "Private tenant column";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Routes {
+    tenants: Option<BTreeMap<String, String>>,
+    registry_version: Option<u32>,
+    tables: Tables,
+    #[serde(default)]
+    read_only: BTreeSet<String>,
+}
+
+pub async fn scope(
+    env: &worker::Env,
+    tenant: &str,
+    statements: &mut [Statement],
+) -> worker::Result<String> {
+    if !(1..=128).contains(&tenant.len())
+        || !tenant
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("Invalid tenant".into());
+    }
+    let config = env
+        .var("D1WORKS_ROUTES")
+        .map_err(|_| "Missing tenant routes")?;
+    let routes: Routes =
+        serde_json::from_str(&config.to_string()).map_err(|_| "Invalid tenant routes")?;
+    let binding = match (routes.tenants, routes.registry_version) {
+        (Some(mut map), None) => map.remove(tenant),
+        (None, Some(version)) if version > 0 => {
+            env.d1("DB")?
+                .prepare(
+                    "SELECT CASE WHEN s.version=?2 THEN t.binding ELSE '' END AS binding FROM tenants t JOIN shards s USING(binding)
+             WHERE t.tenant_id=?1 AND t.status='active' AND s.status='ready'",
+                )
+                .bind(&[tenant.into(), version.into()])?
+                .first::<String>(Some("binding"))
+                .await?
+        }
+        _ => return Err("Expected either a route map or a registry version".into()),
+    }
+    .ok_or("Unknown or inactive tenant")?;
+    if binding.is_empty() {
+        return Err("Tenant schema mismatch".into());
+    }
+    if !binding
+        .strip_prefix("SHARD_")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("Invalid shard".into());
+    }
+    for stmt in statements {
+        rewrite(&routes.tables, &routes.read_only, tenant, stmt)?;
+    }
+    Ok(binding)
+}
+
+fn identifier(s: &str) -> Checked<String> {
+    let name = match s.as_bytes() {
+        [b'"', .., b'"'] | [96, .., 96] | [b'[', .., b']'] => &s[1..s.len() - 1],
+        _ => s,
+    };
+    if name.is_empty()
+        || name.as_bytes()[0].is_ascii_digit()
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(UNSUPPORTED);
+    }
+    let name = name.to_ascii_lowercase();
+    if matches!(name.as_str(), "tenant_id" | "rowid" | "_rowid_" | "oid") {
+        return Err(HIDDEN);
+    }
+    Ok(name)
+}
+
+fn table(q: &QualifiedName) -> Checked<String> {
+    if q.db_name.is_some() || q.alias.is_some() {
+        return Err(UNSUPPORTED);
+    }
+    identifier(q.name.0)
+}
+
+fn columns<'a>(tables: &'a Tables, name: &str) -> Checked<&'a [String]> {
+    let fields = tables.get(name).ok_or("Unknown tenant table")?;
+    if fields.is_empty() || fields.iter().any(|s| identifier(s).as_ref() != Ok(s)) {
+        return Err("Invalid tenant schema");
+    }
+    Ok(fields)
+}
+
+fn quote(names: &[String]) -> String {
+    format!("\"{}\"", names.join("\",\""))
+}
+
+// Pin the original parameter numbers before inserting predicates anywhere in the statement.
+fn number(sql: &str, params: usize) -> Checked<String> {
+    if sql.len() > 100_000 || sql.contains('\0') || params > 100 {
+        return Err(INVALID);
+    }
+    let mut scanner = Scanner::new(Tokenizer::new());
+    let mut out = String::with_capacity(sql.len());
+    let (mut end, mut highest, mut finished, mut depth) = (0, 0usize, false, 0usize);
+    for i in 0..4096 {
+        let (a, token, b) = scanner.scan(sql.as_bytes()).map_err(|_| INVALID)?;
+        let Some((_, kind)) = token else {
+            if highest != params {
+                return Err("Tenant SQL parameter count mismatch");
+            }
+            out.push_str(&sql[end..]);
+            return Ok(out);
+        };
+        if finished {
+            return Err("Expected one tenant statement");
+        }
+        if i == 0 {
+            end = a;
+        }
+        match kind {
+            TK_LP => {
+                depth += 1;
+                if depth > 32 {
+                    return Err(UNSUPPORTED);
+                }
+            }
+            TK_RP => depth = depth.checked_sub(1).ok_or(INVALID)?,
+            TK_SEMI => finished = true,
+            TK_VARIABLE => {
+                let raw = sql[a..b]
+                    .strip_prefix('?')
+                    .ok_or("Expected positional parameters")?;
+                let index = if raw.is_empty() {
+                    highest + 1
+                } else {
+                    raw.parse().map_err(|_| INVALID)?
+                };
+                if index == 0 || index > params {
+                    return Err("Tenant SQL parameter count mismatch");
+                }
+                highest = highest.max(index);
+                out.push_str(&sql[end..a]);
+                out.push('?');
+                out.push_str(&index.to_string());
+                end = b;
+            }
+            _ => {}
+        }
+    }
+    Err(UNSUPPORTED)
+}
+
+struct Sql<'a, T>(&'a T);
+impl<T: ToTokens> Display for Sql<'_, T> {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        self.0.to_fmt(f)
+    }
+}
+
+// Shadow each logical table with its visible columns and rows. SQLite can flatten these
+// projections into index lookups. This also scopes both sides of outer joins correctly.
+#[derive(Default)]
+struct Read<'a> {
+    tables: BTreeSet<String>,
+    ctes: BTreeSet<String>,
+    write_fields: Option<&'a [String]>,
+    depth: usize,
+}
+
+impl Read<'_> {
+    fn field(&self, name: &str) -> Checked<()> {
+        let name = identifier(name)?;
+        if let Some(fields) = self.write_fields
+            && !fields.contains(&name)
+            && !matches!(name.as_str(), "true" | "false")
+        {
+            return Err("Unknown tenant column");
+        }
+        Ok(())
+    }
+
+    fn select(&mut self, query: &Select) -> Checked<()> {
+        if self.write_fields.is_some() {
+            return Err("Subqueries in tenant writes are unsupported");
+        }
+        if let Some(with) = &query.with {
+            if with.recursive || self.depth > 0 {
+                return Err(UNSUPPORTED);
+            }
+            for cte in with.ctes {
+                let name = identifier(cte.tbl_name.0)?;
+                self.depth += 1;
+                self.select(cte.select)?;
+                self.depth -= 1;
+                if !self.ctes.insert(name) {
+                    return Err(UNSUPPORTED);
+                }
+            }
+        }
+        self.core(&query.body.select)?;
+        for part in query.body.compounds.as_deref().unwrap_or_default() {
+            self.core(&part.select)?;
+        }
+        self.order(query.order_by)?;
+        if let Some(limit) = query.limit {
+            self.expr(&limit.expr)?;
+            if let Some(offset) = &limit.offset {
+                self.expr(offset)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn core(&mut self, query: &OneSelect) -> Checked<()> {
+        let OneSelect::Select {
+            columns,
+            from,
+            where_clause,
+            group_by,
+            having,
+            window_clause: None,
+            ..
+        } = query
+        else {
+            return Err(UNSUPPORTED);
+        };
+        for column in *columns {
+            if let ResultColumn::Expr(e, _) = column {
+                self.expr(e)?;
+            }
+        }
+        if let Some(source) = from {
+            self.source(source.select.ok_or(INVALID)?)?;
+            for join in source.joins.as_deref().unwrap_or_default() {
+                self.source(&join.table)?;
+                if let Some(JoinConstraint::On(e)) = &join.constraint {
+                    self.expr(e)?;
+                }
+            }
+        }
+        if let Some(e) = where_clause {
+            self.expr(e)?;
+        }
+        self.exprs(group_by.unwrap_or_default())?;
+        if let Some(e) = having {
+            self.expr(e)?;
+        }
+        Ok(())
+    }
+
+    fn source(&mut self, source: &SelectTable) -> Checked<()> {
+        match source {
+            SelectTable::Table(q, _, None) => {
+                let name = table(q)?;
+                if !self.ctes.contains(&name) {
+                    self.tables.insert(name);
+                }
+            }
+            SelectTable::Select(query, _) => {
+                self.depth += 1;
+                self.select(query)?;
+                self.depth -= 1;
+            }
+            _ => return Err(UNSUPPORTED),
+        }
+        Ok(())
+    }
+
+    fn order(&mut self, items: Option<&[SortedColumn]>) -> Checked<()> {
+        for item in items.unwrap_or_default() {
+            self.expr(&item.expr)?;
+        }
+        Ok(())
+    }
+
+    fn exprs(&mut self, items: &[Expr]) -> Checked<()> {
+        for item in items {
+            self.expr(item)?;
+        }
+        Ok(())
+    }
+
+    fn function(&mut self, name: &Id, tail: &Option<FunctionTail>) -> Checked<()> {
+        match identifier(name.0)?.as_str() {
+            "count" | "sum" | "avg" | "min" | "max" | "total" | "group_concat" | "abs"
+            | "round" | "floor" | "ceil" | "length" | "lower" | "upper" | "trim" | "ltrim"
+            | "rtrim" | "replace" | "substr" | "substring" | "instr" | "typeof" | "hex"
+            | "coalesce" | "ifnull" | "nullif" | "iif" | "datetime" | "date" | "time"
+            | "strftime" | "unixepoch" | "julianday" | "json" | "json_extract" | "json_array"
+            | "json_object" | "json_valid" | "json_group_array" | "json_group_object"
+            | "json_set" | "json_type" | "row_number" | "rank" | "dense_rank" | "lead" | "lag" => {}
+            _ => return Err("Unsupported tenant SQL function"),
+        }
+        if let Some(tail) = tail {
+            if let Some(e) = tail.filter_clause {
+                self.expr(e)?;
+            }
+            if let Some(over) = tail.over_clause {
+                let Over::Window(w) = over else {
+                    return Err(UNSUPPORTED);
+                };
+                if w.frame_clause.is_some() || w.base.is_some() {
+                    return Err(UNSUPPORTED);
+                }
+                self.exprs(w.partition_by.unwrap_or_default())?;
+                self.order(w.order_by)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, expr: &Expr) -> Checked<()> {
+        use Expr::*;
+        self.depth += 1;
+        if self.depth > 64 {
+            return Err(UNSUPPORTED);
+        }
+        match expr {
+            Literal(_) | Variable(_) => (),
+            Id(id) => self.field(id.0)?,
+            Name(n) | Qualified(_, n) => self.field(n.0)?,
+            IsNull(e) | NotNull(e) | Unary(_, e) | Collate(e, _) | Cast { expr: e, .. } => {
+                self.expr(e)?
+            }
+            Binary(a, _, b) => {
+                self.expr(a)?;
+                self.expr(b)?;
+            }
+            Parenthesized(items) => self.exprs(items)?,
+            Between {
+                lhs, start, end, ..
+            } => {
+                self.expr(lhs)?;
+                self.expr(start)?;
+                self.expr(end)?;
+            }
+            Like {
+                lhs, rhs, escape, ..
+            } => {
+                self.expr(lhs)?;
+                self.expr(rhs)?;
+                if let Some(e) = escape {
+                    self.expr(e)?;
+                }
+            }
+            Case {
+                base,
+                when_then_pairs,
+                else_expr,
+            } => {
+                if let Some(e) = base {
+                    self.expr(e)?;
+                }
+                for (a, b) in *when_then_pairs {
+                    self.expr(a)?;
+                    self.expr(b)?;
+                }
+                if let Some(e) = else_expr {
+                    self.expr(e)?;
+                }
+            }
+            InList { lhs, rhs, .. } => {
+                self.expr(lhs)?;
+                self.exprs(rhs.unwrap_or_default())?;
+            }
+            InSelect { lhs, rhs, .. } => {
+                self.expr(lhs)?;
+                self.select(rhs)?;
+            }
+            Exists(q) | Subquery(q) => self.select(q)?,
+            FunctionCall {
+                name,
+                args,
+                order_by: None,
+                filter_over,
+                ..
+            } => {
+                self.exprs(args.unwrap_or_default())?;
+                self.function(name, filter_over)?;
+            }
+            FunctionCallStar { name, filter_over } => self.function(name, filter_over)?,
+            _ => return Err(UNSUPPORTED),
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+}
+
+struct Write<'a> {
+    name: String,
+    fields: &'a [String],
+    scope: &'a str,
+}
+
+impl<'a> Write<'a> {
+    fn new(tables: &'a Tables, target: &QualifiedName, scope: &'a str) -> Checked<Self> {
+        let name = table(target)?;
+        if name.ends_with("__history") {
+            return Err("Tenant history is read only");
+        }
+        Ok(Self {
+            fields: columns(tables, &name)?,
+            name,
+            scope,
+        })
+    }
+
+    fn field(&self, key: &str) -> Checked<String> {
+        let name = identifier(key)?;
+        if !self.fields.contains(&name) {
+            return Err("Unknown tenant column");
+        }
+        Ok(name)
+    }
+
+    fn sets(&self, items: &[Set], check: &mut Read) -> Checked<String> {
+        let mut pairs = Vec::new();
+        for item in items {
+            if item.col_names.len() != 1 {
+                return Err(UNSUPPORTED);
+            }
+            let key = self.field(item.col_names[0].0)?;
+            check.expr(&item.expr)?;
+            pairs.push(format!("\"{key}\" = {}", item.expr));
+        }
+        Ok(pairs.join(", "))
+    }
+
+    fn predicate(&self, filter: &Option<Expr>, check: &mut Read) -> Checked<String> {
+        let mut clause = format!(" WHERE \"{}\".tenant_id = {}", self.name, self.scope);
+        if let Some(e) = filter {
+            check.expr(e)?;
+            clause.push_str(&format!(" AND ({e})"));
+        }
+        Ok(clause)
+    }
+
+    fn returning(&self, columns: Option<&[ResultColumn]>, check: &mut Read) -> Checked<String> {
+        let Some(columns) = columns else {
+            return Ok(String::new());
+        };
+        let mut items = Vec::new();
+        for col in columns {
+            match col {
+                ResultColumn::Star => items.push(quote(self.fields)),
+                ResultColumn::Expr(e, _) => {
+                    check.expr(e)?;
+                    items.push(Sql(col).to_string());
+                }
+                _ => return Err(UNSUPPORTED),
+            }
+        }
+        Ok(format!(" RETURNING {}", items.join(", ")))
+    }
+
+    fn upsert(&self, clause: &Upsert, check: &mut Read) -> Checked<String> {
+        if clause.next.is_some() {
+            return Err(UNSUPPORTED);
+        }
+        let mut sql = " ON CONFLICT".to_owned();
+        if let Some(index) = &clause.index {
+            if index.where_clause.is_some() {
+                return Err(UNSUPPORTED);
+            }
+            let mut targets = Vec::new();
+            for item in index.targets {
+                if item.order.is_some() || item.nulls.is_some() {
+                    return Err(UNSUPPORTED);
+                }
+                targets.push(self.field(match &item.expr {
+                    Expr::Id(n) => n.0,
+                    Expr::Name(n) => n.0,
+                    Expr::Qualified(owner, n) if identifier(owner.0)? == self.name => n.0,
+                    _ => return Err(UNSUPPORTED),
+                })?);
+            }
+            sql.push_str(&format!(" (tenant_id, {})", quote(&targets)));
+        }
+        match &clause.do_clause {
+            UpsertDo::Nothing => sql.push_str(" DO NOTHING"),
+            UpsertDo::Set { sets, where_clause } if clause.index.is_some() => {
+                sql.push_str(&format!(
+                    " DO UPDATE SET {}{}",
+                    self.sets(sets, check)?,
+                    self.predicate(where_clause, check)?
+                ));
+            }
+            _ => return Err(UNSUPPORTED),
+        }
+        Ok(sql)
+    }
+}
+
+fn rewrite(
+    tables: &Tables,
+    read_only: &BTreeSet<String>,
+    tenant: &str,
+    stmt: &mut Statement,
+) -> Checked<()> {
+    let input = number(&stmt.sql, stmt.params.len())?;
+    let arena = Bump::new();
+    let mut parser = Parser::new(&arena, input.as_bytes());
+    let Some(Cmd::Stmt(command)) = parser.next().map_err(|_| INVALID)? else {
+        return Err(UNSUPPORTED);
+    };
+    if parser.next().map_err(|_| INVALID)?.is_some() {
+        return Err(UNSUPPORTED);
+    }
+    let mut check = Read::default();
+    if let Stmt::Insert { tbl_name, .. }
+    | Stmt::Update { tbl_name, .. }
+    | Stmt::Delete { tbl_name, .. } = &command
+    {
+        let name = table(tbl_name)?;
+        if read_only.contains(&name) {
+            return Err("Tenant table is read only");
+        }
+        check.write_fields = Some(columns(tables, &name)?);
+    }
+    let scope = format!("?{}", stmt.params.len() + 1);
+    stmt.sql = match command {
+        Stmt::Select(query) => {
+            check.select(query)?;
+            if check.ctes.iter().any(|c| tables.contains_key(c)) {
+                return Err("Tenant table cannot be shadowed");
+            }
+            if check.tables.is_empty() {
+                return Ok(());
+            }
+            let mut views = Vec::new();
+            for name in &check.tables {
+                let fields = quote(columns(tables, name)?);
+                views.push(format!(
+                    "\"{name}\" AS (SELECT {fields} FROM main.\"{name}\" WHERE tenant_id = {scope})"
+                ));
+            }
+            let mut sql = format!("WITH {}", views.join(", "));
+            if query.with.is_some() {
+                if !input
+                    .get(..4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("with"))
+                {
+                    return Err(INVALID);
+                }
+                sql.push_str(", ");
+                sql.push_str(&input[4..]);
+            } else {
+                sql.push(' ');
+                sql.push_str(&input);
+            }
+            sql
+        }
+        Stmt::Insert {
+            with: None,
+            or_conflict: None,
+            tbl_name,
+            columns,
+            body: InsertBody::Select(values, upsert),
+            returning,
+        } => {
+            let w = Write::new(tables, &tbl_name, &scope)?;
+            let OneSelect::Values(rows) = &values.body.select else {
+                return Err(UNSUPPORTED);
+            };
+            if values.with.is_some()
+                || values.body.compounds.is_some()
+                || values.limit.is_some()
+                || values.order_by.is_some()
+            {
+                return Err(UNSUPPORTED);
+            }
+            let keys = match columns {
+                Some(keys) => keys
+                    .iter()
+                    .map(|n| w.field(n.0))
+                    .collect::<Checked<Vec<_>>>()?,
+                None => w.fields.to_vec(),
+            };
+            let mut tuples = Vec::new();
+            for row in rows {
+                if row.len() != keys.len() {
+                    return Err("Incorrect tenant row width");
+                }
+                check.exprs(row)?;
+                let items = row
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tuples.push(format!("({scope}, {items})"));
+            }
+            let mut sql = format!(
+                "INSERT INTO \"{}\" (tenant_id, {}) VALUES {}",
+                w.name,
+                quote(&keys),
+                tuples.join(", ")
+            );
+            if let Some(clause) = upsert {
+                sql.push_str(&w.upsert(clause, &mut check)?);
+            }
+            sql.push_str(&w.returning(returning, &mut check)?);
+            sql
+        }
+        Stmt::Update {
+            with: None,
+            or_conflict: None,
+            tbl_name,
+            indexed: None,
+            sets,
+            from: None,
+            where_clause,
+            returning,
+            order_by: None,
+            limit: None,
+        } => {
+            let w = Write::new(tables, &tbl_name, &scope)?;
+            format!(
+                "UPDATE \"{}\" SET {}{}{}",
+                w.name,
+                w.sets(sets, &mut check)?,
+                w.predicate(&where_clause, &mut check)?,
+                w.returning(returning, &mut check)?
+            )
+        }
+        Stmt::Delete {
+            with: None,
+            tbl_name,
+            indexed: None,
+            where_clause,
+            returning,
+            order_by: None,
+            limit: None,
+        } => {
+            let w = Write::new(tables, &tbl_name, &scope)?;
+            format!(
+                "DELETE FROM \"{}\"{}{}",
+                w.name,
+                w.predicate(&where_clause, &mut check)?,
+                w.returning(returning, &mut check)?
+            )
+        }
+        _ => return Err(UNSUPPORTED),
+    };
+    if stmt.params.len() >= 100 {
+        return Err("Tenant scope requires one free D1 parameter");
+    }
+    if stmt.sql.len() > 100_000 {
+        return Err("Scoped SQL exceeds the D1 statement limit");
+    }
+    stmt.params.push(tenant.into());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(sql: &str, n: usize) -> Checked<Statement> {
+        let tables = BTreeMap::from([("documents".into(), vec!["id".into(), "title".into()])]);
+        let mut stmt = Statement {
+            sql: sql.into(),
+            params: vec![0.into(); n],
+        };
+        rewrite(&tables, &BTreeSet::new(), "tenant_9", &mut stmt)?;
+        Ok(stmt)
+    }
+
+    #[test]
+    fn scopes_once_without_reordering_values() {
+        let result = query(
+            "/* read */ SELECT '?', ?2, ?1, ? FROM documents a JOIN documents b USING(id) -- ?",
+            3,
+        )
+        .unwrap();
+        assert_eq!(result.sql.matches("main.\"documents\"").count(), 1);
+        assert!(result.sql.contains("tenant_id = ?4"));
+        assert!(result.sql.contains("SELECT '?', ?2, ?1, ?3"));
+        assert_eq!(
+            result.params,
+            vec![serde_json::json!(0), 0.into(), 0.into(), "tenant_9".into()]
+        );
+        assert!(query("select 1", 0).unwrap().params.is_empty());
+    }
+
+    #[test]
+    fn private_data_never_appears_in_sql() {
+        for sql in [
+            "SELECT * FROM documents",
+            "UPDATE documents SET title = 'text' WHERE id = 7 OR id = 8 RETURNING *",
+            "DELETE FROM documents",
+            "INSERT INTO documents VALUES (1,'value'),(2,'second') ON CONFLICT(id) DO UPDATE SET title=excluded.title",
+        ] {
+            let stmt = query(sql, 0).unwrap();
+            assert!(!stmt.sql.contains("tenant_9"));
+            assert!(stmt.sql.contains("?1"));
+            assert_eq!(stmt.params, vec![serde_json::json!("tenant_9")]);
+        }
+    }
+
+    #[test]
+    fn unsupported_statements_fail_before_execution() {
+        for sql in [
+            "SELECT * FROM main.documents",
+            "SELECT * FROM other",
+            "SELECT (SELECT id FROM other)",
+            "SELECT 1 WHERE 1 IN documents",
+            "SELECT tenant_id FROM documents",
+            "SELECT rowid FROM documents",
+            "DELETE FROM documents; SELECT 1",
+            "UPDATE documents SET tenant_id = 'x'",
+            "WITH documents AS (SELECT 1) SELECT * FROM documents",
+            "SELECT * FROM pragma_table_info('documents')",
+            "INSERT INTO documents SELECT * FROM documents",
+            "SELECT 1\0",
+            "UPDATE documents SET title = (SELECT title FROM documents)",
+            "EXPLAIN SELECT 1",
+            "SELECT 1 FROM documents ORDER BY (SELECT 1 FROM other)",
+            "SELECT ?1 FROM documents",
+            "SELECT :x FROM documents",
+        ] {
+            assert!(query(sql, 0).is_err(), "unexpectedly accepted {sql}");
+        }
+    }
+}

@@ -1,0 +1,148 @@
+{
+  "engine": "Miniflare D1",
+  "keys": 100,
+  "samples": 1440,
+  "results": [
+    {
+      "workload": "plain edit",
+      "reads": 1,
+      "writes": 1,
+      "bytes": 12288,
+      "returned": 0,
+      "sqlMs": 0
+    },
+    {
+      "workload": "history backfill",
+      "reads": 100,
+      "writes": 200,
+      "bytes": 20480,
+      "returned": 0,
+      "sqlMs": 0
+    },
+    {
+      "workload": "100 history edits",
+      "reads": 300,
+      "writes": 300,
+      "bytes": 73728,
+      "returned": 0,
+      "sqlMs": 0
+    },
+    {
+      "workload": "versioned edit",
+      "reads": 1,
+      "writes": 3,
+      "bytes": 73728,
+      "returned": 0,
+      "sqlMs": 0
+    },
+    {
+      "workload": "live point",
+      "reads": 1,
+      "writes": 0,
+      "bytes": 73728,
+      "returned": 1,
+      "sqlMs": 0
+    },
+    {
+      "workload": "historical point",
+      "reads": 2,
+      "writes": 0,
+      "bytes": 73728,
+      "returned": 1,
+      "sqlMs": 0
+    },
+    {
+      "workload": "historical table",
+      "reads": 2202,
+      "writes": 0,
+      "bytes": 73728,
+      "returned": 100,
+      "sqlMs": 1
+    },
+    {
+      "workload": "plain ingest",
+      "reads": 2881,
+      "writes": 2880,
+      "bytes": 122880,
+      "returned": 0,
+      "sqlMs": 1
+    },
+    {
+      "workload": "plain correction",
+      "reads": 1,
+      "writes": 1,
+      "bytes": 122880,
+      "returned": 0,
+      "sqlMs": 0
+    },
+    {
+      "workload": "raw day",
+      "reads": 2880,
+      "writes": 0,
+      "bytes": 122880,
+      "returned": 24,
+      "sqlMs": 0
+    },
+    {
+      "workload": "immediate ingest",
+      "reads": 4321,
+      "writes": 4320,
+      "bytes": 126976,
+      "returned": 0,
+      "sqlMs": 1
+    },
+    {
+      "workload": "immediate correction",
+      "reads": 3,
+      "writes": 3,
+      "bytes": 126976,
+      "returned": 0,
+      "sqlMs": 0
+    },
+    {
+      "workload": "immediate day",
+      "reads": 49,
+      "writes": 0,
+      "bytes": 126976,
+      "returned": 24,
+      "sqlMs": 1
+    },
+    {
+      "workload": "deferred ingest",
+      "reads": 4321,
+      "writes": 2904,
+      "bytes": 126976,
+      "returned": 0,
+      "sqlMs": 1
+    },
+    {
+      "workload": "deferred correction",
+      "reads": 1,
+      "writes": 1,
+      "bytes": 126976,
+      "returned": 0,
+      "sqlMs": 0
+    },
+    {
+      "workload": "deferred day",
+      "reads": 1535,
+      "writes": 0,
+      "bytes": 126976,
+      "returned": 24,
+      "sqlMs": 0
+    },
+    {
+      "workload": "refresh 24 hours",
+      "reads": 2927,
+      "writes": 48
+    },
+    {
+      "workload": "deferred clean day",
+      "reads": 49,
+      "writes": 0,
+      "bytes": 126976,
+      "returned": 24,
+      "sqlMs": 0
+    }
+  ]
+}
