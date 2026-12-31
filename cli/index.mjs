@@ -48,7 +48,8 @@ export async function cli(args) {
     args, allowPositionals: true,
     options: {
       dir: { type: 'string', default: '.wrangler/fleet' },
-      config: { type: 'string', default: 'd1works.json' },
+      config: { type: 'string' },
+      into: { type: 'string' },
       migrations: { type: 'string' },
       global: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -58,13 +59,24 @@ export async function cli(args) {
     },
   })
   if (values.help || !command) return {
-    usage: 'd1works <command> [--config d1works.json]',
+    usage: 'd1works <command> [--config d1works.config.ts]',
     init: 'Create a config and sample migration or use --migrations <existing directory>',
-    check: 'Validate migrations, keys, bindings and tenant routes',
-    generate: 'Write the private Worker and Wrangler config to .d1works/ (use --global for the global service)',
+    check: 'Replay migrations and validate D1Works declarations and compiled queries',
+    generate: 'Generate migrations and query modules from d1works.config.ts or .mjs. Use --into <file.sql> for a blank custom migration.',
+    gateway: 'Use --config d1works.json for the private Worker and Wrangler configuration',
     local: 'migrate:global, shard:create, tenant:create <id>, migrate:all, migrate:status, routes. See the fleet guide.',
   }
-  const config = resolve(values.config)
+  if (['check', 'generate'].includes(command)) {
+    const direct = values.config ?? ['d1works.config.ts', 'd1works.config.mjs'].find(existsSync)
+    if (direct && /\.(?:ts|mjs)$/.test(direct)) {
+      check(!id && !values.global && !values.dedicated && !values.registry && !values.wrangler &&
+        !values.migrations && (command === 'generate' || !values.into), 'Unexpected arguments')
+      const { compile } = await import('./compile.mjs')
+      return compile(resolve(direct), command, values.into)
+    }
+  }
+  check(!values.into, '--into requires generate with a D1Works config module')
+  const config = resolve(values.config ?? 'd1works.json')
   if (['init', 'check', 'generate'].includes(command)) {
     check(!id && !values.dedicated && !values.registry && !values.wrangler, 'Unexpected arguments')
     if (command === 'init') {

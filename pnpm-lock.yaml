@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      sqlite3-parser:
+        specifier: 0.7.1
+        version: 0.7.1
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 5.20261227.1
@@ -738,6 +742,10 @@ packages:
       '@types/node':
         optional: true
 
+  sqlite3-parser@0.7.1:
+    resolution: {integrity: sha512-+KcAIcmD9xk4Sz3hNsEI7QEGAMGl3s5PyigIf6ri/u1DzAuAmi5YZInjtnXKqHvx9ySl5e0RYILfCVhTdAeKJg==}
+    hasBin: true
+
   supports-color@10.2.2:
     resolution: {integrity: sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==}
     engines: {node: '>=18'}
@@ -1305,6 +1313,8 @@ snapshots:
       '@img/sharp-win32-arm64': 0.35.5
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
+
+  sqlite3-parser@0.7.1: {}
 
   supports-color@10.2.2: {}
 

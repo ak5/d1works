@@ -36,13 +36,19 @@ export function rollupDDL(name: string, config: {
   const add = mode === 'deferred' ? mark('NEW') : `
     INSERT INTO ${view} VALUES (${owner('NEW')}NEW.${key}, ${hour('NEW.' + at)}, 1, NEW.${amount}, 0)
     ON CONFLICT DO UPDATE SET n=n+1, total=total+excluded.total;`
-  const trigger = (event: string, body: string) =>
-    `CREATE TRIGGER ${identifier(name + '_' + event)} AFTER ${event} ON ${source} BEGIN ${body} END`
+  const trigger = (event: string, body: string, when = '') =>
+    `CREATE TRIGGER ${identifier(name + '_' + event)} AFTER ${event} ON ${source}${when} BEGIN ${body} END`
+  const pending = !tenant && mode === 'deferred'
+  // Keep the measurement in the schema so changing it cannot silently reuse old totals.
+  const changed = pending ? ' WHEN ' + [key, at, amount].map(c => `OLD.${c} IS NOT NEW.${c}`).join(' OR ') : ''
   const build = `INSERT INTO ${view} SELECT ${scope}${key}, ${hour(at)}, count(*), sum(${amount}), 0 FROM ${source}`
   const migration = [
     rollupTable(name, tenant),
+    ...(pending ? [
+      `CREATE INDEX ${identifier(name + '_pending')} ON ${view} (bucket, series) WHERE dirty = 1`,
+    ] : []),
     `${build} GROUP BY ${group}`,
-    trigger('INSERT', add), trigger('DELETE', remove), trigger('UPDATE', remove + add),
+    trigger('INSERT', add), trigger('DELETE', remove), trigger('UPDATE', remove + add, changed),
   ]
 
   return { migration, source, view, key, at, amount, build, group }
