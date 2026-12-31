@@ -1,10 +1,31 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { aggregate } from 'd1works'
+import { discover } from '../cli/schema.mjs'
+import { claimOrder, shippingQueue } from '../examples/shipping/orders.ts'
 import { withDatabases } from './fixture.mjs'
 
 const insert = 'INSERT INTO documents(id,title,owner_id) VALUES (?1,?2,?3) RETURNING *'
 const rows = db => db.prepare('SELECT * FROM documents ORDER BY id').raw({ columnNames: true })
+
+test('only one packer can claim an order, even if other stores use the same number', async () => {
+  const schema = await discover('examples/shipping/migrations')
+  await withDatabases(async ({ tenant }) => {
+    const stores = ['a', 'b', 'c'].map(tenant)
+    for (const store of stores) {
+      await store.prepare(`INSERT INTO orders (order_no, paid_at, status)
+        VALUES (1042, 200, 'paid'), (1043, 100, 'paid'), (1044, 50, 'shipped')`).run()
+    }
+    const [first, shared, dedicated] = stores
+    const claims = await Promise.all(['maya', 'sam'].map(id => claimOrder(first, 1042, id)))
+    assert.equal(claims.filter(Boolean).length, 1)
+    assert.equal(claims.find(Boolean).order_no, 1042)
+    assert.equal(await claimOrder(first, 1042, 'lee'), null)
+    assert.deepEqual(await shippingQueue(first), [1043])
+    assert.deepEqual(await shippingQueue(shared), [1043, 1042])
+    assert.deepEqual(await shippingQueue(dedicated), [1043, 1042])
+  }, { schema })
+})
 
 test('same logical keys, pooled and dedicated storage, scoped inserts, upserts, reads, deletes and foreign keys', () =>
   withDatabases(async ({ tenant, admin }) => {

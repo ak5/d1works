@@ -1,28 +1,32 @@
 # Sharding across D1 databases
 
-The D1Works gateway routes queries to D1 databases by tenant ID. Your app connects to the gateway through a private Worker binding. The D1Works commands run on your computer. Wrangler can also change resources in your Cloudflare account.
+The D1Works gateway routes queries by tenant ID. A store is a tenant in this example. The shipping app uses one set of queries for all stores.
 
-## Try the documents example
+## Try the shipping queue
 
-This example uses three customers and two local D1 databases. Atlas and Birch share the first database. Cedar uses the second. Each customer has a document with ID `42`.
+A warehouse packs orders for three stores. Atlas and Birch share a D1 database. Cedar has a separate database. Each store assigns its own order numbers.
 
-Run the same query for all three customers to test [routing and filtering](../README.md#sharding-across-d1-databases). You do not need a Cloudflare account.
+Two employees scan order `1042` for Atlas. Only one can claim it. The order with the same number at each other store must stay in its queue.
+
+The local demo uses two databases on your computer. You do not need a Cloudflare account.
 
 ### 1. Create a test project
 
-Use Node.js 22.18 or later and pnpm 10. In an empty directory, [install D1Works](../README.md#install). Install Wrangler. Create the configuration and the [sample migration](schema.sql).
+Copy the [shipping example](../examples/shipping) into an empty directory outside the repository. Keep `orders.ts` and the `migrations` directory together. The [migration](../examples/shipping/migrations/0001_orders.sql) creates the orders table and an index for the shipping queue.
+
+In that directory, [install D1Works](../README.md#install) and Wrangler. Tell D1Works where to find the migration.
 
 ```sh
 pnpm add -D wrangler@4.166.0
-pnpm exec d1works init
+pnpm exec d1works init --migrations ./migrations
 ```
 
-The `init` command creates `d1works.json` and `migrations/tenant/0001_documents.sql`. Replace the contents of `d1works.json` with this configuration. The example uses two dummy database IDs.
+Replace the contents of `d1works.json` with this configuration. The two database IDs are for local use only.
 
 ```json
 {
-  "name": "documents-gateway",
-  "migrations": "migrations/tenant",
+  "name": "shipping-gateway",
+  "migrations": "migrations",
   "shards": {
     "SHARD_001": "00000000-0000-4000-8000-000000000001",
     "SHARD_002": "00000000-0000-4000-8000-000000000002"
@@ -37,7 +41,7 @@ The `init` command creates `d1works.json` and `migrations/tenant/0001_documents.
 
 ### 2. Prepare the gateway and both databases
 
-Check the keys in the SQL migration. Generate the private Worker configuration. Apply the same migration to both databases. Use `--persist-to .wrangler/state` so the migrations and the app use the same local data.
+Check the keys in the migration. Generate the private Worker configuration. Apply the same migration to both databases. Use `--persist-to .wrangler/state` so the migrations and the app use the same local data.
 
 ```sh
 pnpm exec d1works check
@@ -46,92 +50,127 @@ pnpm exec wrangler d1 migrations apply SHARD_001 --local --config .d1works/wrang
 pnpm exec wrangler d1 migrations apply SHARD_002 --local --config .d1works/wrangler.json --persist-to .wrangler/state
 ```
 
-### 3. Connect the test app
+### 3. Connect the shipping app
 
-Create `wrangler.json` in the project directory. The service binding gives the app a private connection to the gateway through `env.GATEWAY`.
+Create `wrangler.json` next to `orders.ts`. The service binding gives the app a private connection to the gateway through `env.GATEWAY`.
 
 ```json
 {
-  "name": "documents-demo",
-  "main": "index.js",
+  "name": "shipping-demo",
+  "main": "index.ts",
   "compatibility_date": "2026-10-23",
-  "services": [{ "binding": "GATEWAY", "service": "documents-gateway" }]
+  "services": [{ "binding": "GATEWAY", "service": "shipping-gateway" }]
 }
 ```
 
-Create `index.js` in the same directory. **Use this app only for local tests.** It reads all three tenants without checking user permissions.
+Create `index.ts` in the same directory. **Run this demo locally only.** It uses fixed employee IDs and accesses all three stores without authentication.
 
-```js
+```ts
 import { d1works } from 'd1works'
+import { claimOrder, shippingQueue } from './orders'
 
 export default {
-  async fetch(request, env) {
-    const titles = {}
-    const documents = { atlas: 'Budget', birch: 'Roadmap', cedar: 'Forecast' }
-    for (const [tenant, title] of Object.entries(documents)) {
-      const db = d1works(env.GATEWAY, { tenant })
-      await db.prepare('INSERT INTO documents (id, title) VALUES (?, ?) ON CONFLICT (id) DO NOTHING')
-        .bind(42, title).run()
-      titles[tenant] = await db.prepare('SELECT title FROM documents WHERE id = ?')
-        .bind(42).first('title')
+  async fetch(request: Request, env: { GATEWAY: Fetcher }) {
+    const atlas = d1works(env.GATEWAY, { tenant: 'atlas' })
+    const birch = d1works(env.GATEWAY, { tenant: 'birch' })
+    const cedar = d1works(env.GATEWAY, { tenant: 'cedar' })
+
+    if (request.method === 'POST') {
+      for (const store of [atlas, birch, cedar]) {
+        await store.prepare(`
+          INSERT INTO orders (order_no, paid_at, status) VALUES (?, unixepoch(), 'paid')
+          ON CONFLICT (order_no) DO NOTHING
+        `).bind(1042).run()
+      }
+      const first = await claimOrder(atlas, 1042, 'maya')
+      const second = await claimOrder(atlas, 1042, 'sam')
+      return Response.json({ first, second })
     }
-    return Response.json(titles)
+
+    return Response.json({
+      atlas: await shippingQueue(atlas),
+      birch: await shippingQueue(birch),
+      cedar: await shippingQueue(cedar),
+    })
   },
 }
 ```
 
-### 4. Check the result
+### 4. Claim an order and check the queues
 
-Start both Workers locally. Open the local URL that Wrangler prints.
+Start both Workers locally.
 
 ```sh
 pnpm exec wrangler dev --local --config wrangler.json --config .d1works/wrangler.json
 ```
 
-The app inserts each document once. The same query returns a different title for each tenant.
+In another terminal, use the local URL that Wrangler prints. The first request creates the three paid orders and tries to claim the Atlas order twice.
 
-```json
-{"atlas":"Budget","birch":"Roadmap","cedar":"Forecast"}
+```sh
+curl -X POST http://localhost:8787/
 ```
 
-Press Ctrl+C to stop both Workers.
+```json
+{"first":{"order_no":1042,"claimed_by":"maya"},"second":null}
+```
+
+Maya changed the order status from `paid` to `packing`. Sam’s update matched no rows. Repeating the request returns `null` for both claims because the insert preserves existing orders.
+
+Read the three queues.
+
+```sh
+curl http://localhost:8787/
+```
+
+```json
+{"atlas":[],"birch":[1042],"cedar":[1042]}
+```
+
+Only Atlas lost an item from its queue. Press Ctrl+C to stop both Workers. The [concurrency test](../compatibility/sharding.test.mjs) also checks two employees who claim an order at the same time.
 
 ## How the gateway routes a query
 
-The [client](../src/index.ts) sends the tenant ID, SQL and bound values to the [gateway](../rust/src/routing.rs). The gateway looks up the database in the tenant map. It limits the query to that tenant’s rows.
+The [client](../src/index.ts) sends the tenant ID, SQL and bound values to the [gateway](../rust/src/routing.rs). The gateway selects the database and limits each statement to the tenant’s rows.
 
-For Atlas, the query in the example has the same effect as this SQL on `SHARD_001`.
+For Atlas, the [claim query](../examples/shipping/orders.ts) has the same effect as this SQL on `SHARD_001`.
 
 ```sql
-SELECT title FROM documents WHERE tenant_id = 'atlas' AND id = 42
+UPDATE orders SET status = 'packing', claimed_by = 'maya'
+WHERE tenant_id = 'atlas' AND order_no = 1042 AND status = 'paid'
+RETURNING order_no, claimed_by
 ```
 
-For Cedar, the gateway sends the query to `SHARD_002` and filters on `cedar`. The gateway supplies `tenant_id` for inserts and limits updates and deletes to the selected tenant. It rejects [unsupported SQL](../compatibility/README.md#sql-and-isolation) before it reaches D1.
+The tenant filter keeps Birch’s orders separate. D1 checks the order status and updates it in one statement. The gateway routes Cedar to `SHARD_002`. It rejects [unsupported SQL](../compatibility/README.md#sql-and-isolation) before it reaches D1.
 
-**Keep the gateway private.** Any Worker with access to the gateway can select any configured tenant. Verify the user’s access before you open a client. Pass user input as bound values. Never forward SQL from a user.
+**Keep the gateway private.** Any Worker with access to the gateway can select any configured tenant. Verify the employee’s access to the store before you open a client. Get the employee ID from the authenticated session. Pass user input as bound values. Never forward SQL from a user.
 
 ### Query the same table with Drizzle
 
-Pass the D1Works client to the standard Drizzle driver. Omit `tenant_id` from the table definition for queries. Use the [SQL migration](schema.sql) to create the actual table.
+Pass the D1Works client to the standard Drizzle driver. Omit `tenant_id` from the table definition for queries. Use the [SQL migration](../examples/shipping/migrations/0001_orders.sql) to create the actual table.
 
 ```ts
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { d1works } from 'd1works'
 
-const documents = sqliteTable('documents', {
-  id: integer().primaryKey(),
-  title: text().notNull(),
-  ownerId: integer('owner_id'),
+const orders = sqliteTable('orders', {
+  orderNo: integer('order_no').primaryKey(),
+  paidAt: integer('paid_at').notNull(),
+  status: text().notNull(),
+  claimedBy: text('claimed_by'),
 })
-const db = drizzle(d1works(env.GATEWAY, { tenant: tenantId }))
-const row = await db.select({ title: documents.title }).from(documents)
-  .where(eq(documents.id, 42)).get()
-const title = row?.title
+const db = drizzle(d1works(env.GATEWAY, { tenant: storeId }))
+const claimed = await db.update(orders)
+  .set({ status: 'packing', claimedBy: employeeId })
+  .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'paid')))
+  .returning({ orderNo: orders.orderNo, claimedBy: orders.claimedBy })
+  .get()
 ```
 
-The database uses `PRIMARY KEY (tenant_id, id)`. This lets Atlas and Birch both use ID `42`. Your app must supply the IDs. The composite key cannot generate a separate sequence of numbers for each tenant.
+Drizzle’s `get()` returns `undefined` if the update matches no rows. The plain D1 `first()` call returns `null`.
+
+The database uses `PRIMARY KEY (tenant_id, order_no)`. Each store supplies its own order numbers. The composite key cannot generate a separate sequence of numbers for each store.
 
 ## From application migrations to a gateway
 
