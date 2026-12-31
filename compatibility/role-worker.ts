@@ -8,6 +8,7 @@ const paths = ['direct', ...services] as const
 export default {
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url)
+    if (url.pathname === '/ready') return new Response(null, { status: 204 })
     const round = Number(url.searchParams.get('round'))
     const samples = []
     for (const batch of [false, true]) {

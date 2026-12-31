@@ -3,12 +3,11 @@ import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
-import { getPlatformProxy } from 'wrangler'
+import { remoteBindings } from './remote-bindings.mjs'
 
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const wrangler = resolve('node_modules/.bin/wrangler')
@@ -190,13 +189,12 @@ async function verify(cwd, packages, inputs, typed, profile) {
     // The administrative config can access the shard. Gateway-only callers get just a service binding.
     write('client.json', direct ? settings : { ...base, services: settings.services })
     const proxy = remote
-      ? await getPlatformProxy({ configPath: path('client.json'), remoteBindings: true, persist: false })
+      ? await remoteBindings(path('client.json'))
       : await localBindings(cwd, database.database_id, workerConfig, direct, settings.services)
     try {
       const { DB, GATEWAY } = proxy.env
       assert.equal(Boolean(DB), direct)
       assert.equal(Boolean(GATEWAY), routed)
-      if (routed) await checkGateway(GATEWAY)
       if (direct) {
         const db = app.sharding({ shop: DB })({ key: 'one' })
         await db.prepare("INSERT INTO prices VALUES (1,'x',20,10),(2,'x',280,30),(3,'x',300,40)").run()
@@ -251,23 +249,6 @@ async function verify(cwd, packages, inputs, typed, profile) {
       console.log('Deleted temporary D1', name)
       if (failures.length) throw new AggregateError(failures, 'Worker cleanup failed for ' + name)
     }
-  }
-}
-
-// Only repeat a bodyless probe during deployment. A failed write may already have committed.
-async function checkGateway(gateway) {
-  for (let attempt = 0; ; attempt++) {
-    const response = await gateway.fetch('https://gateway.internal/d1', { headers: { 'x-d1works-version': '1' } })
-    const version = response.headers.get('x-d1works-version')
-    if (version || ![404, 502, 503, 504].includes(response.status) || attempt === 4) {
-      assert.equal(version, '1', 'Expected Gateway protocol 1, got HTTP ' + response.status)
-      assert.equal(response.status, 405)
-      assert.equal((await response.json()).code, 'INVALID_REQUEST')
-      return
-    }
-    await response.body?.cancel()
-    console.log('Waiting for Gateway deployment, HTTP', response.status)
-    await delay(800)
   }
 }
 

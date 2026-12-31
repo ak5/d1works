@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { getPlatformProxy } from 'wrangler'
+import { remoteBindings } from './remote-bindings.mjs'
 import { summarize } from './measure.mjs'
 
 // Tail only the Worker that calls D1, in a separate pass so logging cannot affect the latency test.
@@ -48,7 +48,7 @@ async function cpuTimes(caller, path, workload, { name, wrangler, cwd, env }) {
 export async function measureRoles(configPath, wasmBytes, deployment) {
   const rounds = 48, warmups = 4
   const samples = [], results = [], cpu = [], controls = []
-  const proxy = await getPlatformProxy({ configPath, remoteBindings: true, persist: false })
+  const proxy = await remoteBindings(configPath)
   try {
     for (let round = 0; round < warmups + rounds; round++) {
       const response = await proxy.env.CALLER.fetch('https://bench.internal/?round=' + round)

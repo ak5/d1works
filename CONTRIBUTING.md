@@ -60,6 +60,8 @@ Public CI uses no Cloudflare credentials. For a manual hosted check, sign in to 
 
 Each fixture creates a disposable D1 database. Gateway tests also deploy a private Worker. The test uses remote bindings, checks the results through a separate Wrangler process and deletes the resources. This can incur charges. If the test stops early, check the printed name and the Worker with the same name plus `-gateway`.
 
+The [hosted test](compatibility/remote-bindings.mjs) sends a GET request before using a new service binding. If the service is unavailable during deployment, the test can open up to four fresh sessions. It never retries a SQL write.
+
 Use `nice -n 10 pnpm bench:roles:remote` to [compare service permissions](compatibility/service-permissions.md) with direct D1 and a fixed TypeScript RPC service. This benchmark deploys three additional private Workers with suffixes `-caller`, `-rpc` and `-reader`. It replaces `results/roles-remote.json`.
 
 ## Release
